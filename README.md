@@ -172,8 +172,8 @@ Die Runner für öffentliche Repos haben 4 vCPU, 16 GB RAM und 14 GB SSD bei max
 
 ## Deploy der Viz
 
-- **GitHub Pages:** Settings → Pages → „Deploy from a branch“, `main`, `/ (root)`. Die Viz liegt dann unter https://vizsim-lab.github.io/gradients2osm/viz/ (`.nojekyll` sorgt dafür, dass Pages die Dateien unverändert ausliefert).
-- **Kacheln** kommen aus dem B2-Bucket über `tiles.vizsim.de`. Die CORS-Regeln des Buckets müssen die Pages-Domain erlauben.
+- **Ohne B2 (kleine Regionen, z. B. Berlin):** Settings → Pages → Source „GitHub Actions“. Dann „Steigungen rechnen“ mit `pages` starten: die Viz wird mitsamt Tileset und einer `data/regions.json` veröffentlicht, unter https://vizsim-lab.github.io/gradients2osm/
+- **Mit B2 (ganz Deutschland):** `publish` lädt das Tileset in den Bucket, die Viz holt es über `tiles.vizsim.de`. Die CORS-Regeln des Buckets müssen die Domain der Viz erlauben.
 - **Neues Tileset ansehen:** `…/viz/?pmtiles=<name>.mlt.pmtiles` (ohne Schema wird erst `viz/data/`, dann der Bucket gefragt).
 - **Dauerhaft umstellen:** `DEFAULT_GRADIENT_REGIONS` in `viz/js/map/initMap.js`.
 
