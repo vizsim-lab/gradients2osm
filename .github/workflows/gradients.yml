@@ -81,13 +81,13 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq osmium-tool
-          curl -fsSL "https://github.com/protomaps/go-pmtiles/releases/download/v${PMTILES_CLI_VERSION}/go-pmtiles_${PMTILES_CLI_VERSION}_Linux_x86_64.tar.gz" \
-            | sudo tar xz -C /usr/local/bin pmtiles
+          pipeline/fetch.sh "https://github.com/protomaps/go-pmtiles/releases/download/v${PMTILES_CLI_VERSION}/go-pmtiles_${PMTILES_CLI_VERSION}_Linux_x86_64.tar.gz" pmtiles.tar.gz
+          sudo tar xzf pmtiles.tar.gz -C /usr/local/bin pmtiles
 
       - name: OSM-Extrakt (Geofabrik)
         run: |
           mkdir -p input output
-          curl -fsSL --retry 3 -o input/region.osm.pbf "https://download.geofabrik.de/${{ matrix.geofabrik }}-latest.osm.pbf"
+          pipeline/fetch.sh "https://download.geofabrik.de/${{ matrix.geofabrik }}-latest.osm.pbf" input/region.osm.pbf
           osmium tags-filter input/region.osm.pbf w/highway -o input/highways.osm.pbf --overwrite
           rm input/region.osm.pbf
 

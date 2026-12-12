@@ -2,7 +2,8 @@ name: Benchmark Berlin
 
 # Rechnet Berlin mit mehreren Varianten (Zoomstufe, Glättungslänge, optional
 # Sonny-DTM) und vergleicht die Metriken in der Job-Summary.
-# Start: manuell oder per Label "benchmark" an einem Pull Request.
+# Start: manuell oder per Label "benchmark" an einem Pull Request (läuft dann
+# auch bei jedem weiteren Push auf den PR, bis das Label entfernt wird).
 #
 # Optional: Repository-Variable SONNY_DTM_URL (GeoTIFF, z. B. ein Berlin-Ausschnitt
 # im B2-Bucket) für den Vergleich mit dem bisherigen Höhenmodell.
@@ -10,7 +11,7 @@ name: Benchmark Berlin
 on:
   workflow_dispatch:
   pull_request:
-    types: [labeled]
+    types: [labeled, synchronize]
 
 permissions:
   contents: read
@@ -21,7 +22,7 @@ env:
 
 jobs:
   benchmark:
-    if: ${{ github.event_name == 'workflow_dispatch' || github.event.label.name == 'benchmark' }}
+    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'benchmark') }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -37,13 +38,13 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq osmium-tool
-          curl -fsSL "https://github.com/protomaps/go-pmtiles/releases/download/v${PMTILES_CLI_VERSION}/go-pmtiles_${PMTILES_CLI_VERSION}_Linux_x86_64.tar.gz" \
-            | sudo tar xz -C /usr/local/bin pmtiles
+          pipeline/fetch.sh "https://github.com/protomaps/go-pmtiles/releases/download/v${PMTILES_CLI_VERSION}/go-pmtiles_${PMTILES_CLI_VERSION}_Linux_x86_64.tar.gz" pmtiles.tar.gz
+          sudo tar xzf pmtiles.tar.gz -C /usr/local/bin pmtiles
 
       - name: OSM Berlin (Geofabrik)
         run: |
           mkdir -p input output
-          curl -fsSL --retry 3 -o input/berlin.osm.pbf https://download.geofabrik.de/europe/germany/berlin-latest.osm.pbf
+          pipeline/fetch.sh https://download.geofabrik.de/europe/germany/berlin-latest.osm.pbf input/berlin.osm.pbf
           osmium tags-filter input/berlin.osm.pbf w/highway -o input/highways.osm.pbf --overwrite
 
       - name: Höhendaten z14 und z15 (Mapterhorn)
@@ -75,7 +76,7 @@ jobs:
         env:
           SONNY_DTM_URL: ${{ vars.SONNY_DTM_URL }}
         run: |
-          curl -fsSL --retry 3 -o input/sonny.tif "$SONNY_DTM_URL"
+          pipeline/fetch.sh "$SONNY_DTM_URL" input/sonny.tif
           uv run python way_gradients.py --pbf input/highways.osm.pbf --target-crs EPSG:25833 \
             --dem input/sonny.tif --out output/sonny_c80.csv --out-parquet output/sonny_c80.parquet
 
