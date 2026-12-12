@@ -43,6 +43,22 @@ esac
 BASENAME="${2:-$(basename "${INPUT%.*}")}"
 PMTILES="$OUT_DIR/$BASENAME$SUFFIX"
 
+# Glättungs-Varianten (way_gradients.py --varianten): nur die mittlere Steigung
+# kommt in die Kacheln, Netto/Max/Auf/Ab bleiben im GeoParquet.
+EXTRA_X=()
+if [[ "$INPUT" == *.parquet ]]; then
+  while IFS= read -r col; do
+    [[ -n "$col" ]] && EXTRA_X+=(-x "$col")
+  done < <(uv run --project "$REPO_ROOT" python - "$INPUT" <<'PY'
+import re, sys
+import pyarrow.parquet as pq
+for name in pq.read_schema(sys.argv[1]).names:
+    if re.fullmatch(r"(netz|trend|valhalla|roh)\w*_(net_pct|max_pct|gain_m|loss_m)", name):
+        print(name)
+PY
+  )
+fi
+
 echo ">> manby ($FORMAT) -> $PMTILES"
 # Dichte pro Zoom steuert allein der highway-Filter in -j:
 #   z6-7   : motorway, trunk, primary
@@ -68,6 +84,7 @@ uv run --project "$REPO_ROOT" manby \
   -q \
   -x tags_json \
   -x uncert_lateral_pct \
+  "${EXTRA_X[@]}" \
   -T length_m:float \
   -T elevation_gain_m:float -T elevation_loss_m:float \
   -T gradient_abs_avg_pct:float -T gradient_endpoint_pct:float -T gradient_smooth_pct:float \

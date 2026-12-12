@@ -37,6 +37,10 @@ on:
         description: Viz mit diesem Tileset auf GitHub Pages veröffentlichen (ohne B2, für kleine Regionen)
         default: true
         type: boolean
+      varianten:
+        description: 'Glättungs-Varianten zum Vergleich in der Karte, z. B. netz15_ohne_trend,netz15,trend25,valhalla,roh (leer = keine; nur für kleine Regionen)'
+        default: ''
+        type: string
   schedule:
     - cron: '23 2 3 * *' # monatlich am 3. um 02:23 UTC, alle Länder, mit Upload
 
@@ -51,6 +55,7 @@ env:
   DEM_BASE: ${{ vars.DEM_BASE || 'https://download.mapterhorn.com/' }}
   DEM_ZOOM: ${{ inputs.dem_zoom || '14' }}
   TILESET: ${{ inputs.tileset || 'gradients_v03' }}
+  VARIANTEN: ${{ inputs.varianten || '' }}
   PMTILES_CLI_VERSION: 1.31.2
 
 jobs:
@@ -109,7 +114,8 @@ jobs:
             --dem mapterhorn:input/dem --dem-zoom "$DEM_ZOOM" \
             --target-crs "${{ matrix.crs }}" \
             --out "output/${{ matrix.region }}.csv" \
-            --out-parquet "output/${{ matrix.region }}.parquet"
+            --out-parquet "output/${{ matrix.region }}.parquet" \
+            ${VARIANTEN:+--varianten "$VARIANTEN"}
 
       - name: Kurzbericht
         run: uv run python compare_variants.py --run "${{ matrix.region }}=output/${{ matrix.region }}.parquet" >> "$GITHUB_STEP_SUMMARY"

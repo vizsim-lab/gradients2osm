@@ -24,11 +24,54 @@ LINK = "https://www.openstreetmap.org/way/{}"
 NOT_IN_TILES = {"service", "footway", "path", "steps", "bridleway", "corridor", "construction", "proposed"}
 
 
-def load(path: Path) -> pd.DataFrame:
-    df = pd.read_parquet(path)
-    df = df.drop(columns=[c for c in ("geometry",) if c in df.columns])
+# Spalten einer Glättungs-Variante (--varianten in way_gradients.py) und
+# die Spalten der Hauptvariante, deren Rolle sie im Bericht übernehmen
+VARIANT_COLUMN_MAP = {
+    "gradient_pct": "gradient_wh_pct",
+    "net_pct": "grade_wh_net_pct",
+    "max_pct": "max_grade_wh_pct",
+    "gain_m": "elevation_gain_wh_m",
+    "loss_m": "elevation_loss_wh_m",
+}
+
+
+def apply_variant(df: pd.DataFrame, variant: str) -> pd.DataFrame:
+    """
+    Ersetzt die Spalten der Hauptvariante durch die einer Glättungs-Variante,
+    damit alle Auswertungen unverändert laufen. "sg" steht für die alte
+    Savitzky-Golay-Spalte (ohne Netto-Steigung).
+    """
+    df = df.copy()
+    if variant == "sg":
+        df["gradient_wh_pct"] = df["gradient_smooth_pct"]
+        for col in ("grade_wh_net_pct", "max_grade_wh_pct", "elevation_gain_wh_m", "elevation_loss_wh_m"):
+            df[col] = float("nan")
+    else:
+        missing = [f"{variant}_{k}" for k in VARIANT_COLUMN_MAP if f"{variant}_{k}" not in df.columns]
+        if missing:
+            raise SystemExit(f"Variante {variant!r} fehlt in der Datei (Spalten {', '.join(missing)})")
+        for suffix, target in VARIANT_COLUMN_MAP.items():
+            df[target] = df[f"{variant}_{suffix}"]
+    if "is_anchored" in df.columns:
+        df["is_anchored"] = False  # gehört zur Hauptvariante
+    return df
+
+
+def load(spec) -> pd.DataFrame:
+    """PFAD (.parquet oder .csv), optional PFAD#VARIANTE."""
+    path, _, variant = str(spec).partition("#")
+    path = Path(path)
+    if path.suffix == ".parquet":
+        df = pd.read_parquet(path)
+        df = df.drop(columns=[c for c in ("geometry",) if c in df.columns])
+    else:
+        df = pd.read_csv(path)
     df["osm_id"] = df["osm_id"].astype("int64")
-    return df.set_index("osm_id")
+    for flag in ("is_bridge_or_tunnel", "is_bridge_adjacent", "is_implausible_grad", "is_anchored"):
+        if flag in df.columns:
+            df[flag] = df[flag].fillna(False).astype(bool)
+    df = df.set_index("osm_id")
+    return apply_variant(df, variant) if variant else df
 
 
 def tag(df: pd.DataFrame, key: str) -> pd.Series:
@@ -121,7 +164,8 @@ def build_report(runs: dict[str, pd.DataFrame], metric: str, max_len: float, min
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--run", action="append", required=True, metavar="NAME=PFAD", help="Run und GeoParquet; mehrfach")
+    p.add_argument("--run", action="append", required=True, metavar="NAME=PFAD[#VARIANTE]",
+                   help="Run und GeoParquet, optional mit Glättungs-Variante (z. B. output/z14.parquet#netz15); mehrfach")
     p.add_argument("--metric", default="gradient_wh_pct")
     p.add_argument("--max-len", type=float, default=60.0, help="Ways kürzer als dies gelten als kurz (Default 60 m)")
     p.add_argument("--min-grade", type=float, default=6.0, help="ab dieser Steigung in %% auffällig (Default 6)")
@@ -135,7 +179,7 @@ def main() -> None:
         name, _, path = spec.partition("=")
         if not path:
             raise SystemExit(f"--run erwartet NAME=PFAD, bekam {spec!r}")
-        runs[name] = load(Path(path))
+        runs[name] = load(path)
     report = build_report(runs, args.metric, args.max_len, args.min_grade, args.top, include_all=args.alle)
     print(report)
     if args.markdown:
