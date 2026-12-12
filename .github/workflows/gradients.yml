@@ -2,7 +2,9 @@ name: Steigungen rechnen
 
 # Pro Region: Geofabrik-Extrakt → Mapterhorn-Ausschnitt → way_gradients.py →
 # GeoParquet. Danach: zusammenführen, doppelte Grenz-Ways entfernen, mit manby
-# ein MLT-PMTiles bauen und optional in den B2-Bucket laden.
+# ein MLT-PMTiles bauen, optional in den B2-Bucket laden und/oder zusammen mit
+# der Viz auf GitHub Pages veröffentlichen (Settings → Pages → Source:
+# „GitHub Actions“).
 #
 # Repository-Variablen (Settings → Secrets and variables → Actions → Variables):
 #   DEM_BASE        Basis-URL im Mapterhorn-Layout, z. B. der eigene B2-Mirror
@@ -30,6 +32,10 @@ on:
       publish:
         description: Fertiges PMTiles in den B2-Bucket laden
         default: false
+        type: boolean
+      pages:
+        description: Viz mit diesem Tileset auf GitHub Pages veröffentlichen (ohne B2, für kleine Regionen)
+        default: true
         type: boolean
   schedule:
     - cron: '23 2 3 * *' # monatlich am 3. um 02:23 UTC, alle Länder, mit Upload
@@ -94,16 +100,7 @@ jobs:
           rm input/region.osm.pbf
 
       - name: Höhendaten (Mapterhorn-Ausschnitt)
-        run: |
-          mkdir -p input/dem
-          uv run python pipeline/mapterhorn_archives.py --pbf input/highways.osm.pbf --zoom "$DEM_ZOOM" > archives.txt
-          BBOX=$(head -n 1 archives.txt)
-          for a in $(tail -n +2 archives.txt); do
-            if ! pmtiles extract "${DEM_BASE}${a}" "input/dem/${a}" --bbox="$BBOX" --minzoom="$DEM_ZOOM" --maxzoom="$DEM_ZOOM"; then
-              echo "::warning::${a} nicht verfügbar – Ways dort bleiben ohne Höhenwert"
-            fi
-          done
-          echo "::notice title=Höhendaten ${{ matrix.region }}::$(du -sh input/dem | cut -f1) nach ${SECONDS} s"
+        run: pipeline/extract_dem.sh input/highways.osm.pbf "$DEM_ZOOM" input/dem
 
       - name: Steigungen berechnen
         run: |
@@ -172,3 +169,51 @@ jobs:
           b2 account authorize > /dev/null
           b2 file upload --no-progress "$B2_BUCKET_NAME" "output/${TILESET}.mlt.pmtiles" "${TILESET}.mlt.pmtiles"
           echo "Veröffentlicht: \`${TILESET}.mlt.pmtiles\` in \`${B2_BUCKET_NAME}\`" >> "$GITHUB_STEP_SUMMARY"
+
+  pages:
+    needs: tiles
+    if: ${{ inputs.pages }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: tiles-${{ env.TILESET }}
+          path: viz/data
+
+      - name: Regionen-Manifest für die Viz
+        env:
+          REGIONS: ${{ inputs.regions }}
+        run: |
+          f="viz/data/${TILESET}.mlt.pmtiles"
+          size=$(stat -c %s "$f")
+          if [ "$size" -gt 900000000 ]; then
+            echo "::error title=Pages::$(numfmt --to=iec "$size") sind zu groß für GitHub Pages – bitte mit publish über B2 veröffentlichen"
+            exit 1
+          fi
+          python3 -c 'import json, os; t = os.environ["TILESET"]; print(json.dumps([{"id": t, "label": os.environ.get("REGIONS") or t, "file": t + ".mlt.pmtiles", "attribution": "mapterhorn"}]))' > viz/data/regions.json
+          cat viz/data/regions.json
+
+      - uses: actions/configure-pages@v6
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: viz
+
+      - id: deployment
+        uses: actions/deploy-pages@v5
+
+      - name: Link in die Zusammenfassung
+        env:
+          PAGE_URL: ${{ steps.deployment.outputs.page_url }}
+        run: |
+          echo "Viz: $PAGE_URL" >> "$GITHUB_STEP_SUMMARY"

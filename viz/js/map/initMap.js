@@ -49,7 +49,34 @@ function regionsFromQuery() {
   });
 }
 
-const GRADIENT_REGIONS = regionsFromQuery() ?? DEFAULT_GRADIENT_REGIONS;
+// Optional: ./data/regions.json ersetzt die Standard-Regionen. Der Pages-Deploy
+// aus „Steigungen rechnen“ legt sie neben das Tileset, z. B.
+//   [{ "id": "berlin", "label": "Berlin", "file": "berlin_v03.mlt.pmtiles", "attribution": "mapterhorn" }]
+// attribution: "mapterhorn", "sonny" oder eigener HTML-Text.
+async function regionsFromManifest() {
+  try {
+    const response = await fetch('./data/regions.json', { cache: 'no-cache' });
+    if (!response.ok) return null;
+    const entries = await response.json();
+    if (!Array.isArray(entries) || entries.length === 0) return null;
+    return entries.map((entry, i) => ({
+      id: String(entry.id ?? `region${i}`).replace(/[^A-Za-z0-9_-]/g, '_'),
+      label: entry.label ?? entry.id ?? `Region ${i + 1}`,
+      ...(entry.url ? { url: entry.url } : { file: entry.file }),
+      attribution: i === 0 ? resolveAttribution(entry.attribution) : undefined,
+    }));
+  } catch {
+    return null;
+  }
+}
+
+function resolveAttribution(value) {
+  if (value === 'sonny') return ATTRIBUTION_SONNY;
+  if (!value || value === 'mapterhorn') return ATTRIBUTION_MAPTERHORN;
+  return value;
+}
+
+const GRADIENT_REGIONS = regionsFromQuery() ?? (await regionsFromManifest()) ?? DEFAULT_GRADIENT_REGIONS;
 
 // Linienfarbe für Ways ohne Wert in der gewählten Metrik (zu kurz, keine
 // Höhendaten, alte Kacheln ohne die Spalte) – bewusst nicht die 0-%-Farbe.

@@ -25,6 +25,8 @@ jobs:
     if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'benchmark') }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    env:
+      HAS_B2: ${{ secrets.B2_APPLICATION_KEY_ID != '' && secrets.B2_APPLICATION_KEY != '' }}
     steps:
       - uses: actions/checkout@v7
 
@@ -49,15 +51,8 @@ jobs:
 
       - name: Höhendaten z14 und z15 (Mapterhorn)
         run: |
-          for z in 14 15; do
-            mkdir -p "input/dem$z"
-            uv run python pipeline/mapterhorn_archives.py --pbf input/highways.osm.pbf --zoom "$z" > "archives$z.txt"
-            BBOX=$(head -n 1 "archives$z.txt")
-            for a in $(tail -n +2 "archives$z.txt"); do
-              pmtiles extract "${DEM_BASE}${a}" "input/dem$z/${a}" --bbox="$BBOX" --minzoom="$z" --maxzoom="$z"
-            done
-          done
-          echo "::notice title=Höhendaten::z14 $(du -sh input/dem14 | cut -f1), z15 $(du -sh input/dem15 | cut -f1) nach ${SECONDS} s"
+          pipeline/extract_dem.sh input/highways.osm.pbf 14 input/dem14
+          pipeline/extract_dem.sh input/highways.osm.pbf 15 input/dem15
 
       - name: Varianten rechnen
         run: |
@@ -101,3 +96,15 @@ jobs:
             output/*.parquet
             output/berlin_benchmark.mlt.pmtiles
           retention-days: 14
+
+      - name: Kacheln nach B2 (falls Secrets gesetzt)
+        if: ${{ env.HAS_B2 == 'true' }}
+        env:
+          B2_APPLICATION_KEY_ID: ${{ secrets.B2_APPLICATION_KEY_ID }}
+          B2_APPLICATION_KEY: ${{ secrets.B2_APPLICATION_KEY }}
+          B2_BUCKET_NAME: ${{ vars.B2_BUCKET_NAME || 'gradients2osm' }}
+        run: |
+          uv tool install b2
+          b2 account authorize > /dev/null
+          b2 file upload --no-progress "$B2_BUCKET_NAME" output/berlin_benchmark.mlt.pmtiles berlin_benchmark.mlt.pmtiles
+          echo "Ansehen: https://vizsim-lab.github.io/gradients2osm/viz/?pmtiles=berlin_benchmark.mlt.pmtiles" >> "$GITHUB_STEP_SUMMARY"
