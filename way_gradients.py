@@ -73,7 +73,14 @@ from profile_smoothing import (
     DEFAULT_WH_CUTOFF_M,
     DEFAULT_WH_MAX_WINDOW_M,
     DEFAULT_WH_SPACING_M,
+    DEFAULT_ANCHOR_GAIN,
+    DEFAULT_ANCHOR_MAX_LEN_M,
+    DEFAULT_ANCHOR_MAX_WEIGHT,
+    DEFAULT_ANCHOR_MIN_SUPPORT,
+    DEFAULT_ANCHOR_RADIUS_M,
     WhParams,
+    apply_anchors,
+    support_count,
     uniform_resample,
     wh_profile_metrics,
 )
@@ -143,6 +150,7 @@ CSV_HEADER = [
     "is_bridge_adjacent",
     "is_implausible_grad",
     *WH_FIELDS,
+    "is_anchored",
 ]
 
 # OSM-Tags, die als eigene Spalten im Geo-Output auftauchen.
@@ -181,6 +189,7 @@ PARQUET_FIELDS: list[tuple[str, pa.DataType]] = [
     ("is_bridge_or_tunnel", pa.bool_()),
     ("is_bridge_adjacent", pa.bool_()),
     ("is_implausible_grad", pa.bool_()),
+    ("is_anchored", pa.bool_()),
     *[(t, pa.string()) for t in PROMOTED_TAGS],
     ("tags_json", pa.string()),
 ]
@@ -330,10 +339,15 @@ def _wh_block(
     dem,
     to_dem: Transformer,
     params: WhParams,
-    drop_first: bool,
-    drop_last: bool,
-) -> tuple[dict | None, np.ndarray | None]:
-    """Whittaker-Profil: gleichmäßig abtasten, Gewichte setzen, glätten."""
+    mask_first_m: float,
+    mask_last_m: float,
+) -> tuple[dict | None, dict | None]:
+    """
+    Whittaker-Profil: gleichmäßig abtasten, Gewichte setzen, glätten.
+
+    mask_first_m/mask_last_m: so viele Meter am Anfang/Ende bekommen Gewicht 0
+    (Brückenanschluss). Gibt (Kennzahlen, Rohdaten fürs spätere Verankern) zurück.
+    """
     xs_u, ys_u, s_u, step_u, _ = uniform_resample(mx, my, params.spacing_m)
     if step_u <= 0:
         return None, None
@@ -341,19 +355,20 @@ def _wh_block(
     h_u = dem.sample_points(np.asarray(ux), np.asarray(uy))
     finite = np.isfinite(h_u)
     w_u = finite.astype(float)
-    if drop_first:
-        w_u[s_u <= params.bridge_buffer_m] = 0.0
-    if drop_last:
-        w_u[s_u >= total_len - params.bridge_buffer_m] = 0.0
+    if mask_first_m > 0:
+        w_u[s_u <= mask_first_m] = 0.0
+    if mask_last_m > 0:
+        w_u[s_u >= total_len - mask_last_m] = 0.0
     if np.count_nonzero(w_u) < 2:
         # Way zu kurz für den Puffer: nur die Endpunkte selbst verwerfen
         w_u = finite.astype(float)
-        if drop_first:
+        if mask_first_m > 0:
             w_u[0] = 0.0
-        if drop_last:
+        if mask_last_m > 0:
             w_u[-1] = 0.0
     m = wh_profile_metrics(h_u, w_u, step_u, total_len, params)
-    return m, (s_u if m is not None else None)
+    raw = {"h": h_u, "w": w_u, "s": s_u, "step": step_u} if m is not None else None
+    return m, raw
 
 
 def compute_way_stats(
@@ -371,6 +386,8 @@ def compute_way_stats(
     drop_last_height: bool = False,
     wh_params: WhParams | None = None,
     query_node_idx=(),
+    wh_mask_first_m: float | None = None,
+    wh_mask_last_m: float | None = None,
 ) -> dict:
     """
     Liefert {length_m, gradient_abs_avg, gradient_smooth, gradient_endpoint,
@@ -379,8 +396,10 @@ def compute_way_stats(
 
     ``dem`` ist eine Höhenquelle aus dem_sources (oder ein rasterio-Dataset,
     das automatisch eingepackt wird). ``node_elev`` enthält für die Knoten in
-    ``query_node_idx`` die Höhe aus dem geglätteten Whittaker-Profil – die
-    Grundlage für die Brücken-/Tunnel-Interpolation.
+    ``query_node_idx`` je (Höhe aus dem geglätteten Whittaker-Profil, Anzahl
+    gültiger Samples im Anker-Radius, Position entlang des Ways) – die
+    Grundlage für Knoten-Konsens und Brücken-/Tunnel-Interpolation.
+    ``wh_raw`` enthält die Rohdaten des Whittaker-Profils (fürs Verankern).
 
     Klassische Gradient-Werte sind None, wenn der Way kürzer als min_length_m
     ist, das Profil komplett NoData ist oder die Methode degeneriert.
@@ -405,6 +424,7 @@ def compute_way_stats(
         "is_implausible": 0,
         "ladot_bins": {f: None for f in _LADOT_FIELDS},
         "wh": None,
+        "wh_raw": None,
         "node_elev": {},
     }
 
@@ -413,13 +433,21 @@ def compute_way_stats(
 
     # --- Whittaker-Variante -------------------------------------------------
     if wh_params is not None:
-        wh, s_u = _wh_block(mx, my, total_len, dem, to_dem, wh_params,
-                            drop_first_height, drop_last_height)
+        buf = wh_params.bridge_buffer_m
+        mask_first = wh_mask_first_m if wh_mask_first_m is not None else (buf if drop_first_height else 0.0)
+        mask_last = wh_mask_last_m if wh_mask_last_m is not None else (buf if drop_last_height else 0.0)
+        wh, raw = _wh_block(mx, my, total_len, dem, to_dem, wh_params, mask_first, mask_last)
         if wh is not None:
+            result["wh_raw"] = raw
             if len(query_node_idx):
                 node_cum = np.concatenate(([0.0], np.cumsum(np.hypot(np.diff(mx), np.diff(my)))))
                 for i in query_node_idx:
-                    result["node_elev"][int(i)] = float(np.interp(node_cum[i], s_u, wh["z"]))
+                    s_n = float(node_cum[i])
+                    result["node_elev"][int(i)] = (
+                        float(np.interp(s_n, raw["s"], wh["z"])),
+                        support_count(raw["s"], raw["w"], s_n, wh_params.anchor_radius_m),
+                        s_n,
+                    )
             if total_len >= min_length_m:
                 result["wh"] = wh
 
@@ -641,6 +669,7 @@ def build_row(rec: WayRecord, stats: dict, is_bridge_adjacent: bool) -> dict:
         "elevation_gain_wh_m": wh.get("elevation_gain_wh_m"),
         "elevation_loss_wh_m": wh.get("elevation_loss_wh_m"),
         "noise_rms_m": wh.get("noise_rms_m"),
+        "is_anchored": bool(stats.get("anchored", False)),
     }
     return row
 
@@ -664,7 +693,7 @@ def csv_cells(row: dict) -> list:
             int(row["is_implausible_grad"]),
         ]
     new = [fmt(row[f], 2 if f == "noise_rms_m" else 1) for f in WH_FIELDS]
-    return [row["osm_id"], *old, *new]
+    return [row["osm_id"], *old, *new, int(row["is_anchored"])]
 
 
 def parquet_row(row: dict, tags: dict | None) -> dict:
@@ -802,11 +831,21 @@ def main() -> None:
     parser.add_argument("--wh-cutoff-m", type=float, default=DEFAULT_WH_CUTOFF_M,
                         help="Whittaker: Glättungslänge als Grenzwellenlänge in Metern (Default: 80)")
     parser.add_argument("--wh-bridge-buffer-m", type=float, default=DEFAULT_WH_BRIDGE_BUFFER_M,
-                        help="Whittaker: so viele Meter an Brückenanschlüssen ignorieren (Default: 10)")
+                        help="Whittaker: so viele Meter an Brückenanschlüssen ignorieren, abzüglich des Abstands zum nächsten Brückenende (Default: 15)")
     parser.add_argument("--wh-max-window-m", type=float, default=DEFAULT_WH_MAX_WINDOW_M,
                         help="Whittaker: Fensterlänge für max_grade_wh_pct (Default: 50)")
     parser.add_argument("--gain-hysteresis-m", type=float, default=DEFAULT_GAIN_HYSTERESIS_M,
                         help="Whittaker: Hysterese für elevation_gain/loss_wh_m (Default: 0.5)")
+    parser.add_argument("--wh-anchor-max-len-m", type=float, default=DEFAULT_ANCHOR_MAX_LEN_M,
+                        help="Netzkontext: Ways kürzer als dies an Nachbarhöhen verankern (Default 80, 0 = aus)")
+    parser.add_argument("--wh-anchor-radius-m", type=float, default=DEFAULT_ANCHOR_RADIUS_M,
+                        help="Netzkontext: Radius um Kreuzungen für die Höhenschätzung (Default 25)")
+    parser.add_argument("--wh-anchor-max-weight", type=float, default=DEFAULT_ANCHOR_MAX_WEIGHT,
+                        help="Netzkontext: maximales Gewicht eines Ankers in Samples (Default 20)")
+    parser.add_argument("--wh-anchor-min-support", type=float, default=DEFAULT_ANCHOR_MIN_SUPPORT,
+                        help="Netzkontext: Mindestzahl stützender Samples der Nachbarn (Default 3)")
+    parser.add_argument("--wh-anchor-gain", type=float, default=DEFAULT_ANCHOR_GAIN,
+                        help="Netzkontext: Ankergewicht = gain × stützende Samples (Default 2)")
     args = parser.parse_args()
 
     if args.smooth_window < 3 or args.smooth_window % 2 == 0:
@@ -843,6 +882,11 @@ def main() -> None:
         bridge_buffer_m=args.wh_bridge_buffer_m,
         max_window_m=args.wh_max_window_m,
         gain_hysteresis_m=args.gain_hysteresis_m,
+        anchor_max_len_m=args.wh_anchor_max_len_m,
+        anchor_radius_m=args.wh_anchor_radius_m,
+        anchor_max_weight=args.wh_anchor_max_weight,
+        anchor_min_support=args.wh_anchor_min_support,
+        anchor_gain=args.wh_anchor_gain,
     )
     to_metric = Transformer.from_crs("EPSG:4326", args.target_crs, always_xy=True)
     to_dem = Transformer.from_crs(args.target_crs, dem.crs, always_xy=True)
@@ -865,8 +909,40 @@ def main() -> None:
     fgb_rows: list[dict] = []
     fgb_coords: list[np.ndarray] = []
 
-    known: dict[int, list[float]] = defaultdict(list)
+    # Knoten, an denen sich mindestens zwei normale Ways treffen
+    normal = [r for r in records if not r.decoupled]
+    if normal:
+        all_nodes = np.concatenate([np.unique(r.node_ids) for r in normal])
+        uniq, counts = np.unique(all_nodes, return_counts=True)
+        junction_nodes = set(uniq[counts >= 2].tolist())
+    else:
+        junction_nodes = set()
+    query_nodes = junction_nodes | decoupled_endnodes
+
+    # Endpunkte entkoppelter Ways im metrischen CRS – für den Brückenpuffer
+    # auch bei Ways, die nicht direkt an der Brücke hängen.
+    struct_tree = None
+    struct_pts = [rec.coords[[0, -1]] for rec in records if rec.decoupled]
+    if struct_pts:
+        from scipy.spatial import cKDTree
+
+        pts = np.concatenate(struct_pts)
+        sx, sy = to_metric.transform(pts[:, 0], pts[:, 1])
+        struct_tree = cKDTree(np.column_stack([sx, sy]))
+
+    def end_masks(rec: WayRecord) -> tuple[float, float]:
+        buf = wh_params.bridge_buffer_m
+        if struct_tree is None or buf <= 0:
+            return 0.0, 0.0
+        ex, ey = to_metric.transform(rec.coords[[0, -1], 0], rec.coords[[0, -1], 1])
+        d, _ = struct_tree.query(np.column_stack([ex, ey]))
+        return max(0.0, buf - float(d[0])), max(0.0, buf - float(d[1]))
+
+    node_sum_r: dict[int, float] = defaultdict(float)
+    node_sum_rh: dict[int, float] = defaultdict(float)
     deferred: list[WayRecord] = []
+    short_ways: list[tuple[WayRecord, dict, bool]] = []
+    anchor_on = wh_params.anchor_max_len_m > 0
 
     def emit(rec: WayRecord, stats: dict, bridge_adjacent: bool) -> None:
         row = build_row(rec, stats, bridge_adjacent)
@@ -883,6 +959,7 @@ def main() -> None:
         writer = csv.writer(fh)
         writer.writerow(CSV_HEADER)
 
+        # Pass A: alle normalen Ways; Höhen an Kreuzungen sammeln
         with tqdm(total=len(records), desc="Rechnen", unit=" ways") as progress:
             for idx in order:
                 rec = records[idx]
@@ -892,7 +969,8 @@ def main() -> None:
                     continue
                 drop_first = int(rec.node_ids[0]) in decoupled_endnodes
                 drop_last = int(rec.node_ids[-1]) in decoupled_endnodes
-                query_idx = [i for i, n in enumerate(rec.node_ids.tolist()) if n in decoupled_endnodes]
+                mask_first, mask_last = end_masks(rec)
+                query_idx = [i for i, n in enumerate(rec.node_ids.tolist()) if n in query_nodes]
                 stats = compute_way_stats(
                     rec.coords, dem, to_dem, to_metric, args.resample_m,
                     min_length_m=args.min_length_m,
@@ -903,11 +981,48 @@ def main() -> None:
                     drop_last_height=drop_last,
                     wh_params=wh_params,
                     query_node_idx=query_idx,
+                    wh_mask_first_m=mask_first,
+                    wh_mask_last_m=mask_last,
                 )
-                for i, h in stats["node_elev"].items():
-                    known[int(rec.node_ids[i])].append(h)
-                emit(rec, stats, drop_first or drop_last)
+                for i, (h, r, _s) in stats["node_elev"].items():
+                    n = int(rec.node_ids[i])
+                    node_sum_r[n] += r
+                    node_sum_rh[n] += r * h
+                is_adjacent = drop_first or drop_last or mask_first > 0 or mask_last > 0
+                if anchor_on and stats["wh_raw"] is not None and stats["length_m"] < wh_params.anchor_max_len_m:
+                    short_ways.append((rec, stats, is_adjacent))
+                else:
+                    stats["wh_raw"] = None
+                    emit(rec, stats, is_adjacent)
                 progress.update(1)
+
+        # Pass B: kurze Ways an den Höhen der Nachbarn verankern
+        n_anchored = 0
+        for rec, stats, is_adjacent in short_ways:
+            anchors = []
+            for i, (h_own, r_own, s_n) in stats["node_elev"].items():
+                n = int(rec.node_ids[i])
+                if n not in junction_nodes:
+                    continue
+                r_other = node_sum_r[n] - r_own
+                if r_other < wh_params.anchor_min_support:
+                    continue
+                h_other = (node_sum_rh[n] - r_own * h_own) / r_other
+                anchors.append((s_n, h_other, min(wh_params.anchor_gain * r_other, wh_params.anchor_max_weight)))
+            if anchors and stats["wh"] is not None:
+                raw = stats["wh_raw"]
+                y, w = apply_anchors(raw["h"], raw["w"], raw["s"], anchors)
+                anchored = wh_profile_metrics(y, w, raw["step"], stats["length_m"], wh_params)
+                if anchored is not None:
+                    anchored["noise_rms_m"] = stats["wh"]["noise_rms_m"]
+                    stats["wh"] = anchored
+                    stats["anchored"] = True
+                    n_anchored += 1
+            stats["wh_raw"] = None
+            emit(rec, stats, is_adjacent)
+        if anchor_on:
+            log.info("Netzkontext: %d von %d kurzen Ways an Nachbarhöhen verankert.",
+                     n_anchored, len(short_ways))
 
         # Brücken/Tunnel: Knotenhöhen interpolieren, dann Kennzahlen ableiten.
         if deferred:
@@ -917,8 +1032,8 @@ def main() -> None:
                 mx, my = to_metric.transform(rec.coords[:, 0], rec.coords[:, 1])
                 cum = np.concatenate(([0.0], np.cumsum(np.hypot(np.diff(mx), np.diff(my)))))
                 edges.extend(split_edges(rec.node_ids, cum, vertex_set))
-            known_mean = {k: float(np.mean(v)) for k, v in known.items()}
-            elev = harmonic_interpolation(edges, known_mean)
+            known = {n: node_sum_rh[n] / node_sum_r[n] for n in decoupled_endnodes if node_sum_r.get(n, 0) > 0}
+            elev = harmonic_interpolation(edges, known)
             n_ok = 0
             for rec in deferred:
                 stats = decoupled_stats(rec, to_metric, elev, vertex_set, args.min_length_m)

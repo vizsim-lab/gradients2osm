@@ -1,7 +1,8 @@
 name: Benchmark Berlin
 
-# Rechnet Berlin mit mehreren Varianten (Zoomstufe, Glättungslänge, optional
-# Sonny-DTM) und vergleicht die Metriken in der Job-Summary.
+# Rechnet Berlin mit mehreren Varianten (mit/ohne Netzkontext, z14/z15, optional
+# Sonny-DTM), vergleicht die Metriken und listet kurze, steile Ways. Der Bericht
+# steht in der Job-Summary und – bei Pull Requests – als Kommentar am PR.
 # Start: manuell oder per Label "benchmark" an einem Pull Request (läuft dann
 # auch bei jedem weiteren Push auf den PR, bis das Label entfernt wird).
 #
@@ -25,6 +26,9 @@ jobs:
     if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'benchmark') }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    permissions:
+      contents: read
+      pull-requests: write
     env:
       HAS_B2: ${{ secrets.B2_APPLICATION_KEY_ID != '' && secrets.B2_APPLICATION_KEY != '' }}
     steps:
@@ -61,11 +65,10 @@ jobs:
             uv run python way_gradients.py --pbf input/highways.osm.pbf --target-crs EPSG:25833 \
               --out "output/$name.csv" --out-parquet "output/$name.parquet" "$@"
           }
-          variant z14_c80  --dem mapterhorn:input/dem14 --dem-zoom 14 --wh-cutoff-m 80
-          variant z14_c50  --dem mapterhorn:input/dem14 --dem-zoom 14 --wh-cutoff-m 50
-          variant z14_c120 --dem mapterhorn:input/dem14 --dem-zoom 14 --wh-cutoff-m 120
-          variant z15_c80  --dem mapterhorn:input/dem15 --dem-zoom 15 --wh-cutoff-m 80
-          echo "::notice title=Varianten::4 Läufe über $(($(wc -l < output/z14_c80.csv) - 1)) Ways in ${SECONDS} s"
+          variant z14_ohne_anker --dem mapterhorn:input/dem14 --dem-zoom 14 --wh-anchor-max-len-m 0
+          variant z14            --dem mapterhorn:input/dem14 --dem-zoom 14
+          variant z15            --dem mapterhorn:input/dem15 --dem-zoom 15
+          echo "::notice title=Varianten::3 Läufe über $(($(wc -l < output/z14.csv) - 1)) Ways in ${SECONDS} s"
 
       - name: Sonny-DTM (optional)
         if: ${{ vars.SONNY_DTM_URL != '' }}
@@ -74,25 +77,41 @@ jobs:
         run: |
           pipeline/fetch.sh "$SONNY_DTM_URL" input/sonny.tif
           uv run python way_gradients.py --pbf input/highways.osm.pbf --target-crs EPSG:25833 \
-            --dem input/sonny.tif --out output/sonny_c80.csv --out-parquet output/sonny_c80.parquet
+            --dem input/sonny.tif --out output/sonny.csv --out-parquet output/sonny.parquet
 
       - name: Bericht
         run: |
           RUNS=()
-          for name in z14_c80 z14_c50 z14_c120 z15_c80 sonny_c80; do
+          for name in z14_ohne_anker z14 z15 sonny; do
             if [ -f "output/$name.parquet" ]; then RUNS+=(--run "$name=output/$name.parquet"); fi
           done
-          uv run python compare_variants.py "${RUNS[@]}" --markdown output/benchmark.md
+          uv run python compare_variants.py "${RUNS[@]}" --markdown output/vergleich.md
+          uv run python find_outliers.py --run z14_ohne_anker=output/z14_ohne_anker.parquet \
+            --run z14=output/z14.parquet --markdown output/ausreisser.md
+          {
+            cat output/vergleich.md
+            echo
+            cat output/ausreisser.md
+            echo
+            echo "<sub>Lauf: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID} · Commit ${GITHUB_SHA::7}</sub>"
+          } > output/benchmark.md
           cat output/benchmark.md >> "$GITHUB_STEP_SUMMARY"
 
+      - name: Bericht als PR-Kommentar
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file output/benchmark.md
+
       - name: Kacheln der Standardvariante (zum Anschauen in der Viz)
-        run: OUT_DIR=output viz/preprocessing/build_pmtiles.sh output/z14_c80.parquet berlin_benchmark
+        run: OUT_DIR=output viz/preprocessing/build_pmtiles.sh output/z14.parquet berlin_benchmark
 
       - uses: actions/upload-artifact@v7
         with:
           name: benchmark-berlin
           path: |
-            output/benchmark.md
+            output/*.md
             output/*.parquet
             output/berlin_benchmark.mlt.pmtiles
           retention-days: 14

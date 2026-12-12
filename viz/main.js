@@ -4,6 +4,7 @@ import {
   GRADIENT_FILTER_MAX,
 } from './js/state/appState.js';
 import {
+  PREFERRED_GRADIENT_METRIC,
   initMap,
   setMapGradientMetric,
   setMapGradientFilter,
@@ -36,7 +37,7 @@ const buildingsToggle = document.getElementById('toggle-buildings');
 
 const range = GRADIENT_FILTER_MAX - GRADIENT_FILTER_MIN;
 
-const appState = createAppState();
+const appState = createAppState({ gradientMetric: PREFERRED_GRADIENT_METRIC });
 const mapterhornClient = createMapterhornClient();
 
 const mapApi = await initMap('map');

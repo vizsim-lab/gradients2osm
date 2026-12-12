@@ -41,13 +41,14 @@ Das Tool schreibt immer eine CSV mit den Höhenmetriken und kann zusätzlich Geo
 | `slope_1..4_fwd/bwd_pct` | Längengewichtete Anteile in den Klassen 2-4 / 4-6 / 6-10 / 10+ %, getrennt nach Richtung, auf dem Savitzky-Golay-Profil. |
 | `n_samples` | Anzahl der Höhen-Samples der klassischen Metriken. |
 | `is_bridge_or_tunnel` | `1` bei `bridge`, `tunnel` oder `covered` (≠ `no`). Klassische Spalten sind dann 0 (wie bisher). |
-| `is_bridge_adjacent` | `1`, wenn der erste oder letzte Node Endknoten einer Brücke/eines Tunnels ist. |
+| `is_bridge_adjacent` | `1`, wenn der Way an einer Brücke/einem Tunnel endet oder näher als `--wh-bridge-buffer-m` an einem Brücken-/Tunnelende. |
 | `is_implausible_grad` | `1` falls `gradient_smooth_pct > --steep-flag-threshold` (Default 30 %). |
 | `gradient_wh_pct` | **Robust (Whittaker)**: mittlere \|Steigung\| des gleichmäßig abgetasteten, in Metern geglätteten Profils. Für Brücken/Tunnel zwischen den Anschluss-Ways interpoliert. |
 | `grade_wh_net_pct` | Netto-Steigung **mit Vorzeichen** in Way-Richtung (positiv = bergauf), aus den geglätteten Endhöhen. |
 | `max_grade_wh_pct` | Steilste mittlere Steigung über `--wh-max-window-m` Meter (Default 50). |
 | `elevation_gain_wh_m` / `elevation_loss_wh_m` | Auf-/Abstieg auf dem geglätteten Profil mit Hysterese (`--gain-hysteresis-m`). |
 | `noise_rms_m` | Streuung des Roh-Profils um die Glättung – Hinweis auf DEM-Rauschen oder Fehllage der Geometrie. |
+| `is_anchored` | `1`, wenn ein kurzer Way an den Höhen seiner Nachbarn verankert wurde (siehe Netzkontext). |
 
 ### Welche Spalte für was?
 
@@ -59,7 +60,7 @@ Das Tool schreibt immer eine CSV mit den Höhenmetriken und kann zusätzlich Geo
 | Vergleich mit alten Auswertungen | `gradient_smooth_pct` / `gradient_abs_avg_pct` |
 | Datenqualität prüfen | `noise_rms_m` |
 
-`compare_variants.py` vergleicht die Metriken über mehrere Runs (DEM, Zoom, Glättung) und gegen OSM-`incline`-Tags.
+`compare_variants.py` vergleicht die Metriken über mehrere Runs (DEM, Zoom, Glättung) und gegen OSM-`incline`-Tags. `find_outliers.py` listet kurze, steile Ways mit OSM-Links und Kategorien (Brückennähe, service-Art, layer …).
 
 ### Gates und Sonderfälle
 
@@ -108,9 +109,13 @@ Allein die Rundung erzeugt auf z13 bei 10 m Abstand rund 1 % Steigungsrauschen, 
 | `--steep-flag-threshold` | `30` | Schwelle für `is_implausible_grad`. |
 | `--wh-spacing-m` | `5` | Whittaker: Abtastabstand in Metern. |
 | `--wh-cutoff-m` | `80` | Whittaker: Glättungslänge (Grenzwellenlänge) in Metern. |
-| `--wh-bridge-buffer-m` | `10` | Whittaker: so viele Meter an Brückenanschlüssen ignorieren. |
+| `--wh-bridge-buffer-m` | `15` | Whittaker: so viele Meter an Brückenanschlüssen ignorieren, abzüglich des Abstands zum nächsten Brücken-/Tunnelende. |
 | `--wh-max-window-m` | `50` | Fensterlänge für `max_grade_wh_pct`. |
 | `--gain-hysteresis-m` | `0.5` | Hysterese für `elevation_gain/loss_wh_m`. |
+| `--wh-anchor-max-len-m` | `80` | Netzkontext: Ways kürzer als dies an Nachbarhöhen verankern (`0` = aus). |
+| `--wh-anchor-radius-m` | `25` | Netzkontext: Radius um Kreuzungen für die Höhenschätzung. |
+| `--wh-anchor-gain` / `--wh-anchor-max-weight` | `2` / `20` | Netzkontext: Ankergewicht = gain × stützende Samples, gedeckelt. |
+| `--wh-anchor-min-support` | `3` | Netzkontext: Mindestzahl stützender Samples der Nachbarn. |
 
 ## Methodik
 
@@ -134,6 +139,14 @@ Die klassischen Metriken nutzen die Original-Nodes und fügen bei Segmenten übe
 
 Im synthetischen Test oben liegt der Rauschboden bei 0,62 % – mit 2 Knoten wie mit Knoten alle 4 m – und auch 70-m-Ways bekommen einen Wert.
 
+### Kurze Ways: Netzkontext
+
+Bei kurzen Ways hat jeder Höhenfehler einen großen Hebel: 30 cm auf 15 m sind schon 2 %. Typische Ursachen sind Brückenenden, die in OSM ein paar Meter neben dem Widerlager liegen, und Geometrie, die neben der Fahrbahn auf Böschung oder Bordstein liegt.
+
+Deshalb sammelt der Hauptdurchlauf für jede Kreuzung (Knoten mit ≥ 2 Ways) eine Höhenschätzung aus allen anliegenden Ways, gewichtet mit der Zahl gültiger Samples im Umkreis von `--wh-anchor-radius-m`. Ways kürzer als `--wh-anchor-max-len-m` werden danach neu geglättet, mit den Höhen der *anderen* Ways an ihren Kreuzungen als zusätzliche Beobachtungen. Echte Rampen bleiben erhalten, weil die Nachbarn den Höhenunterschied mittragen; lokale Ausreißer im eigenen Profil verlieren an Gewicht. Im synthetischen Test (20-m-Link über einer 1,5-m-Senke zwischen ebenen Nachbarn) sinkt die Scheinsteigung von 4,5 % auf 1,4 %, eine echte 4-m-Rampe über 56 m (wahr 7,2 %) liegt bei 7,4 % statt 8,8 %.
+
+Der Brückenpuffer greift außerdem nach Abstand: Endet ein Way 6 m vor einem Brückenende, ohne daran zu hängen, werden seine letzten 15 − 6 = 9 m ignoriert.
+
 ### Brücken, Tunnel, überdeckte Strecken
 
 Das DEM zeigt dort das Gelände unter bzw. über dem Bauwerk. Die klassischen Spalten bleiben 0. Für die Whittaker-Spalten werden die Knoten der entkoppelten Ways zwischen den Höhen der Anschluss-Ways interpoliert (harmonische Interpolation je Zusammenhangskomponente, für eine einfache Kette linear entlang der Strecke). GraphHopper und openrouteservice interpolieren Brücken und Tunnel ebenso.
@@ -147,7 +160,7 @@ Pass 1 zählt die Ways und sammelt die Endknoten entkoppelter Ways, Pass 2 samme
 `viz/preprocessing/build_pmtiles.sh <input.parquet|.fgb> [name]` ruft manby mit den bisherigen tippecanoe-Optionen auf und schreibt MLT direkt nach `viz/data/<name>.mlt.pmtiles` (Details in `viz/preprocessing/MLT.md`). `upload_pmtiles.sh` synct sie in den B2-Bucket.
 
 In der Viz:
-- Metrik **„Robust"** färbt nach `gradient_wh_pct`.
+- Metrik **„Robust"** färbt nach `gradient_wh_pct`. Sie ist Standard, sobald neue Kacheln geladen sind (per `data/regions.json` oder `?pmtiles=`); die alten v02-Kacheln haben sie nicht.
 - Ways ohne Wert in der gewählten Metrik sind **grau** statt als 0 % eingefärbt.
 - Das Live-Profil nutzt Mapterhorn z14 bilinear, also dieselbe Stufe wie die Pipeline.
 - `?pmtiles=<url>` (auch mehrere, kommagetrennt) zeigt beliebige Archive an, z. B. ein frisch gebautes Tileset aus dem Bucket.
