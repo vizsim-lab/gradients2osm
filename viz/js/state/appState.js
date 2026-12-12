@@ -15,14 +15,51 @@
 //     segment when nothing is pinned. Pre-existing UI consumers keep
 //     working without knowing about the multi-pin model.
 
+import { describeVariant, sortVariants } from './variants.js';
+
 const DEFAULT_GRADIENT_METRIC = 'gradient_smooth_pct';
 
+// info: kurze Methodik, im Panel unter der Auswahl angezeigt.
 export const GRADIENT_METRICS = [
-  { id: 'gradient_smooth_pct', label: 'Geglättet', short: 'Geglättet', description: 'Steigung auf Savitzky-Golay-geglättetem Höhenprofil' },
-  { id: 'gradient_abs_avg_pct', label: 'Mittel |abs|', short: 'Mittel', description: 'Längengewichteter |dh|/dl Mittelwert' },
-  { id: 'gradient_endpoint_pct', label: 'Endpunkt', short: 'Endpunkt', description: '|h_last - h_first| / Länge' },
-  { id: 'gradient_wh_pct', label: 'Robust', short: 'Robust', description: 'Whittaker: gleichmäßig alle 5 m abgetastet, Glättungslänge in Metern, Brücken/Tunnel interpoliert' },
+  {
+    id: 'gradient_smooth_pct', label: 'Geglättet', short: 'Geglättet',
+    description: 'Steigung auf Savitzky-Golay-geglättetem Höhenprofil',
+    info: 'Savitzky-Golay über je 5 Stützpunkte an den OSM-Knoten (höchstens 25 m Abstand). Wie stark '
+      + 'geglättet wird, hängt davon ab, wie dicht der Weg gemappt ist; Wege mit weniger als 5 Stützpunkten '
+      + 'bekommen keinen Wert.',
+  },
+  {
+    id: 'gradient_abs_avg_pct', label: 'Mittel |abs|', short: 'Mittel',
+    description: 'Längengewichteter |dh|/dl Mittelwert',
+    info: 'Mittelwert der Beträge |Δh/Δl| zwischen den Stützpunkten, ohne Glättung. Höhenrauschen geht voll ein.',
+  },
+  {
+    id: 'gradient_endpoint_pct', label: 'Endpunkt', short: 'Endpunkt',
+    description: '|h_last - h_first| / Länge',
+    info: 'Höhe am Ende minus Höhe am Anfang, geteilt durch die Länge. Auf und Ab dazwischen zählt nicht.',
+  },
+  {
+    id: 'gradient_wh_pct', label: 'Robust', short: 'Robust',
+    description: 'Whittaker: gleichmäßig alle 5 m abgetastet, Glättungslänge in Metern, Brücken/Tunnel interpoliert',
+    info: 'Alle 5 m abgetastet und je Weg geglättet (Whittaker, 80 m). Kurze Wege übernehmen an Kreuzungen '
+      + 'die Höhen der Nachbarn, Brücken und Tunnel werden zwischen ihren Enden interpoliert.',
+  },
 ];
+
+// Glättungs-Varianten aus den Kacheln (way_gradients.py --varianten) als
+// weitere Metriken anhängen. Gibt die neuen Einträge in Anzeigereihenfolge zurück.
+export function registerVariantMetrics(names) {
+  const added = [];
+  for (const name of sortVariants(names)) {
+    const id = `${name}_gradient_pct`;
+    if (GRADIENT_METRICS.some((m) => m.id === id)) continue;
+    const { label, info } = describeVariant(name);
+    const entry = { id, label, short: label, description: info, info, variant: name };
+    GRADIENT_METRICS.push(entry);
+    added.push(entry);
+  }
+  return added;
+}
 
 // Range covered by the legend slider in percent. The upper bound matches the
 // "20 %+" label on the legend: when the max thumb sits at this value we

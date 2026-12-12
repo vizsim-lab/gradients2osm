@@ -544,7 +544,15 @@ function renderGradientList(list, props, activeMetric) {
   if (!list) return;
   list.replaceChildren();
 
-  for (const { id, label, description } of GRADIENT_METRICS) {
+  let variantHeader = false;
+  for (const { id, label, description, variant } of GRADIENT_METRICS) {
+    if (variant && !variantHeader) {
+      const header = document.createElement('li');
+      header.className = 'metric-list-group';
+      header.textContent = 'Varianten zum Vergleich';
+      list.appendChild(header);
+      variantHeader = true;
+    }
     const value = readNumber(props[id]);
     const item = document.createElement('li');
     item.className = 'metric-list-item';

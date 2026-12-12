@@ -3,6 +3,7 @@
 // once on the global maplibregl singleton.
 
 import { UNCERTAIN_MIN_PCT } from '../state/appState.js';
+import { variantFromColumn } from '../state/variants.js';
 
 const POSITRON_STYLE_URL = 'https://tiles.openfreemap.org/styles/positron';
 
@@ -262,6 +263,7 @@ export async function initMap(container) {
   });
 
   const regionUrls = await regionUrlsPromise;
+  const variants = await detectVariants(regionUrls);
 
   addBasemapAndTerrainLayers(map);
   addGradientLayers(map, regionUrls);
@@ -271,7 +273,23 @@ export async function initMap(container) {
   // the setMapBuildings / setMapRelief helpers below the first time the
   // user actually toggles them on.
 
-  return { map };
+  return { map, variants };
+}
+
+// Welche Glättungs-Varianten tragen die Kacheln? Steht in den Feldern der
+// vector_layers im PMTiles-Header (manby schreibt sie wie tippecanoe).
+async function detectVariants(regionUrls) {
+  for (const url of Object.values(regionUrls)) {
+    try {
+      const archive = new pmtiles.PMTiles(url.replace(/^pmtiles:\/\//, ''));
+      const metadata = await archive.getMetadata();
+      const fields = (metadata?.vector_layers ?? []).flatMap((layer) => Object.keys(layer.fields ?? {}));
+      return fields.map(variantFromColumn).filter(Boolean);
+    } catch {
+      // nächste Region versuchen
+    }
+  }
+  return [];
 }
 
 // HEAD-probe each region's local URL; fall back to the B2 mirror if the
