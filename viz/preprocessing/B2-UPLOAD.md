@@ -10,13 +10,11 @@ produktive Viewer (`viz/js/map/initMap.js`) sie via Fallback streamt.
 
    ```bash
    uv tool install b2
-   # alternativ:
-   #   pipx install b2
-   #   pip install --user 'b2[full]'
    ```
 
    Stellt drei Executables bereit: `b2`, `b2v3`, `b2v4`. Wir nutzen
-   `b2` (zeigt aktuell auf v4).
+   `b2` (zeigt aktuell auf v4). Ohne Installation nimmt das Skript
+   automatisch `uvx --from b2 b2`.
 
 2. **Application Key in B2 anlegen** unter
    <https://secure.backblaze.com/app_keys.htm>:
@@ -93,7 +91,7 @@ Probe 404 / Fehler liefert. D.h.:
   nicht ins Repo committen) → 404 lokal, dann Range-Requests gegen
   B2 als Fallback.
 
-Konsequenz: nach jedem `build_pmtiles_mlt.sh` einfach
+Konsequenz: nach jedem `build_pmtiles.sh` einfach
 `./viz/preprocessing/upload_pmtiles.sh` hinterherwerfen — der lokale
 Dev läuft sofort weiter, und der Deploy zieht sich beim nächsten
 Page-Load die neuen Bytes via B2.
@@ -111,3 +109,15 @@ Page-Load die neuen Bytes via B2.
   sie neu schreibt, wird sie hochgeladen, auch wenn der Inhalt
   identisch ist. (Spielt für uns keine Rolle: B2 dedupliziert
   serverseitig nach SHA1.)
+
+## In GitHub Actions
+
+Der Workflow `.github/workflows/gradients.yml` lädt das fertige Tileset
+selbst hoch (Input `publish` bzw. beim monatlichen Lauf). Dafür im Repo
+unter Settings → Secrets and variables → Actions anlegen:
+
+- Secrets `B2_APPLICATION_KEY_ID` und `B2_APPLICATION_KEY`
+- optional Variable `B2_BUCKET_NAME` (Default `gradients2osm`)
+
+`mirror-mapterhorn.yml` nutzt dieselben Secrets, um einen Ausschnitt der
+Mapterhorn-Höhendaten unter `mapterhorn/` in den Bucket zu spiegeln.

@@ -1,19 +1,17 @@
-import { decodeTerrariumElevation, lonLatToTileSample } from './terrarium.js';
+import { decodeTerrariumElevation, lonLatToGlobalPixel } from './terrarium.js';
 import { createLruPromiseCache } from '../utils/lruPromiseCache.js';
 
-// Z13 + 512px tiles ≈ 6 m horizontal resolution at DACH latitudes (~51°N).
-// At our default 10 m sample spacing that's ~2 samples per terrain pixel,
-// so the elevation profile resolves small slope changes instead of stepping
-// across multiple samples sharing one pixel value (Z12 was ~12 m/px). Costs
-// 4× the tile fetches per route — still cheap thanks to the LRU cache.
-const TILE_ZOOM = 13;
+// Z14 + 512px-Kacheln ≈ 2,9 m Pixel in Berlin. Mapterhorn rundet die Höhen je
+// Zoomstufe (z13: 25 cm, z14: 12,5 cm). Auf z13 erzeugte allein diese Rundung
+// bei 10 m Sample-Abstand rund 1 % Steigungsrauschen, auf z14 ist es die Hälfte.
+// Gleiche Stufe wie die Pipeline (way_gradients.py --dem-zoom 14), damit
+// Profil und Einfärbung aus denselben Daten kommen.
+const TILE_ZOOM = 14;
+const TILE_SIZE = 512;
 const TILE_ENDPOINT = 'https://tiles.mapterhorn.com';
-// A single route can need ~10-15 z13 terrain tiles; 64 caused thrashing once
-// the user hovered across 4-5 unrelated routes in quick succession (eviction
-// storm → every revisit re-fetched and re-decoded). 256 keeps roughly the
-// last ~20 distinct routes warm. Each cached entry is one ImageData (~1 MB
-// at 512×512 RGBA), so worst-case ~256 MB. Browsers handle that comfortably.
-const TILE_CACHE_LIMIT = 256;
+// Eine Route braucht auf z14 etwa doppelt so viele Kacheln wie auf z13. Jeder
+// Eintrag ist ein ImageData-Puffer (~1 MB) – 384 hält die letzten ~20 Routen warm.
+const TILE_CACHE_LIMIT = 384;
 
 export function createMapterhornClient() {
   const tileCache = createLruPromiseCache(TILE_CACHE_LIMIT);
@@ -47,19 +45,40 @@ export function createMapterhornClient() {
     },
   };
 
+  // Bilinear zwischen den vier umliegenden Pixelmittelpunkten; Nachbarpixel
+  // dürfen in der Nachbarkachel liegen.
   async function sampleElevationAtPoint(lng, lat) {
-    const tile = await getTileForCoordinate(lng, lat);
-    const { pixelX, pixelY } = lonLatToTileSample(lng, lat, TILE_ZOOM, tile.size);
-    const offset = (pixelY * tile.size + pixelX) * 4;
-    const red = tile.imageData[offset];
-    const green = tile.imageData[offset + 1];
-    const blue = tile.imageData[offset + 2];
-
-    return decodeTerrariumElevation(red, green, blue);
+    const { x, y } = lonLatToGlobalPixel(lng, lat, TILE_ZOOM, TILE_SIZE);
+    const u = x - 0.5;
+    const v = y - 0.5;
+    const x0 = Math.floor(u);
+    const y0 = Math.floor(v);
+    const fx = u - x0;
+    const fy = v - y0;
+    const [h00, h10, h01, h11] = await Promise.all([
+      elevationAtPixel(x0, y0),
+      elevationAtPixel(x0 + 1, y0),
+      elevationAtPixel(x0, y0 + 1),
+      elevationAtPixel(x0 + 1, y0 + 1),
+    ]);
+    return (h00 * (1 - fx) + h10 * fx) * (1 - fy) + (h01 * (1 - fx) + h11 * fx) * fy;
   }
 
-  async function getTileForCoordinate(lng, lat) {
-    const { tileX, tileY } = lonLatToTileSample(lng, lat, TILE_ZOOM, 512);
+  async function elevationAtPixel(px, py) {
+    const tileX = Math.floor(px / TILE_SIZE);
+    const tileY = Math.floor(py / TILE_SIZE);
+    const tile = await getTile(tileX, tileY);
+    const localX = px - tileX * TILE_SIZE;
+    const localY = py - tileY * TILE_SIZE;
+    const offset = (localY * tile.size + localX) * 4;
+    return decodeTerrariumElevation(
+      tile.imageData[offset],
+      tile.imageData[offset + 1],
+      tile.imageData[offset + 2],
+    );
+  }
+
+  function getTile(tileX, tileY) {
     const cacheKey = `${TILE_ZOOM}/${tileX}/${tileY}`;
     return tileCache.getOrCompute(cacheKey, () => loadTile(TILE_ZOOM, tileX, tileY));
   }
@@ -87,7 +106,9 @@ export function createMapterhornClient() {
 
 async function createBitmap(blob) {
   if (typeof createImageBitmap === 'function') {
-    return createImageBitmap(blob);
+    // Keine Farbraum-/Alpha-Konvertierung – sonst verfälscht der Browser die
+    // Terrarium-Kanäle und damit die Höhen.
+    return createImageBitmap(blob, { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
   }
 
   return new Promise((resolve, reject) => {

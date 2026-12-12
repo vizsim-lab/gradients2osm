@@ -888,6 +888,21 @@ button {
   color: var(--text-secondary);
 }
 
+.legend-missing {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.68rem;
+  color: var(--text-secondary);
+}
+
+.legend-missing-swatch {
+  width: 18px;
+  height: 4px;
+  border-radius: 999px;
+  background: #c9ced6; /* = MISSING_VALUE_COLOR in initMap.js */
+}
+
 .legend-filter-readout {
   display: flex;
   align-items: center;

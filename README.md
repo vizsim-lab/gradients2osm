@@ -1,12 +1,32 @@
-# way_gradients
+# gradients2osm
 
-Berechnet pro OSM-Way **drei verschiedene Steigungs-Metriken** sowie Elevation Gain und Loss aus einem GeoTIFF-Höhenmodell (z.B. Sonny LiDAR DTM, ASTER GDEM, EU-DEM, Copernicus GLO-30).
+Berechnet pro OSM-Way Steigungs-Metriken sowie Elevation Gain und Loss aus einem Höhenmodell – entweder einem GeoTIFF (z. B. Sonny LiDAR DTM, Copernicus GLO-30) oder den Terrain-PMTiles von [Mapterhorn](https://mapterhorn.com), die für Deutschland auf den amtlichen DGM1 (1 m) der Länder beruhen.
 
-Streaming-Verarbeitung über `pyosmium` und `rasterio`. Optionaler FlatGeobuf-Output für die Tile-Pipeline und QGIS. Mitgeliefert: ein Analyse-Skript zur Plausibilitäts-Prüfung der CSV-Outputs.
+Neben den drei klassischen Metriken gibt es eine **robuste Whittaker-Variante**: gleichmäßig in Metern abgetastet, in Metern geglättet, mit interpolierten Brücken und Tunneln. Ausgabe als CSV, GeoParquet und optional FlatGeobuf; die Kacheln für die Viz baut [manby](https://github.com/birkskyum/manby) direkt als MapLibre Tiles. Die ganze Kette läuft in GitHub Actions (siehe unten).
+
+## Schnellstart
+
+```bash
+uv sync
+
+# Berlin mit Mapterhorn z14 (liest nur die nötigen Kacheln per Range-Request)
+osmium tags-filter input/berlin-latest.osm.pbf w/highway -o input/berlin-highways.osm.pbf
+uv run python way_gradients.py \
+    --pbf input/berlin-highways.osm.pbf \
+    --dem mapterhorn --dem-zoom 14 \
+    --target-crs EPSG:25833 \
+    --out output/berlin_gradients.csv \
+    --out-parquet output/berlin_gradients.parquet
+
+# Kacheln für die Viz (MLT, ein Schritt)
+viz/preprocessing/build_pmtiles.sh output/berlin_gradients.parquet berlin_v03
+```
+
+Für größere Regionen lohnt es sich, den Mapterhorn-Ausschnitt vorher lokal zu ziehen (`pmtiles extract`, siehe `pipeline/mapterhorn_archives.py`) und mit `--dem mapterhorn:input/dem/` zu rechnen – so macht es auch der Actions-Workflow.
 
 ## Was rauskommt
 
-Das Tool schreibt immer eine CSV mit den Höhenmetriken und kann zusätzlich ein FlatGeobuf mit Geometrie und OSM-Tags ausgeben.
+Das Tool schreibt immer eine CSV mit den Höhenmetriken und kann zusätzlich GeoParquet (`--out-parquet`, streamend) und FlatGeobuf (`--out-fgb`, für QGIS) mit Geometrie und OSM-Tags ausgeben.
 
 ### CSV-Spalten
 
@@ -14,294 +34,149 @@ Das Tool schreibt immer eine CSV mit den Höhenmetriken und kann zusätzlich ein
 | --- | --- |
 | `osm_id` | OSM-Way-ID, zum Joinen mit anderen OSM-Daten. |
 | `length_m` | Länge des Ways in Metern, berechnet im metrischen Ziel-CRS (Default UTM32N). |
-| `gradient_abs_avg_pct` | **Rohe** durchschnittliche absolute Steigung in Prozent. Pro Segment des Ways wird der Betrag der lokalen Steigung berechnet (`\|Höhendifferenz\| / Segmentlänge × 100`), dann längengewichtet über alle Segmente gemittelt. Mathematisch äquivalent zu `(elevation_gain_m + elevation_loss_m) / length_m × 100`. **Empfindlich auf DEM-Rauschen** — bei 20-m-DEM und flachem Gelände ergibt sich systematisch ein Rauschboden von typisch 1-5 %, selbst auf tatsächlich ebenen Wegen. Diese Spalte bleibt aus Kompatibilitätsgründen erhalten, sollte aber für Auswertungen eher gegen die beiden folgenden ersetzt werden. |
-| `gradient_smooth_pct` | **Geglättete** Steigung in Prozent. Das Höhenprofil wird zuerst mit einem Savitzky-Golay-Filter (Default `window=5`, `polyorder=2`) tiefpass-gefiltert, danach wird wieder das längengewichtete `\|dh\|/dl` berechnet. Reduziert DEM-Wackler deutlich (typisch um Faktor 1.5-2 gegen `abs_avg`), bewahrt aber echte Welligkeit auf der Strecke. **Empfohlene Default-Metrik** für Auswertungen, Routing, Symbology in QGIS. |
-| `gradient_endpoint_pct` | **Endpunkt-Steigung** in Prozent: `\|h_letzter_valid - h_erster_valid\| / Wegstrecke × 100`. Komplett blind für alles dazwischen — keine Welligkeit, kein Mittenrauschen. Maximal rausch-robust (Rauschboden typ. <0.5 % bei 20-m-DEM), aber zeigt 0 für Wege die hochgehen und wieder runter (Hügel über die Strecke, Bachsenke). Reagiert empfindlich, wenn ein Endpunkt zufällig in einer DEM-Lücke oder einem Artefakt landet. |
-| `elevation_gain_m` | Aufsummierte positive Höhendifferenz entlang des Ways in Metern (Roh-Profil, ungefiltert). Klassische Ascent-Definition wie in GPX-Tools. |
-| `elevation_loss_m` | Aufsummierte negative Höhendifferenz entlang des Ways in Metern (Roh-Profil, als positive Zahl). Klassische Descent-Definition. |
-| `n_samples` | Anzahl der Höhen-Samples nach dem Resampling. Diagnostik. |
-| `is_bridge_or_tunnel` | `1` falls der Way als `bridge`, `tunnel` oder `covered` getaggt ist (jeweils Wert ≠ `no`), sonst `0`. Für solche Ways werden alle Steigungs-Spalten und Gain/Loss auf 0 gesetzt (siehe Methodik). |
-| `is_bridge_adjacent` | `1` falls der erste **oder** letzte Node des Ways ein Endknoten eines anderen Bridge/Tunnel/Covered-Ways ist. Diese Anschluss-Ways hängen mit einem Endpunkt an einer Brückenkante, wo das DEM das Gelände unter der Brücke zeigt statt der Straßenhöhe — der entsprechende erste/letzte Höhen-Sample wird in der Pipeline auf NaN gesetzt und durch lineare Interpolation aus den Nachbarn ersetzt. Das beseitigt die künstliche Höhenstufe. Der Flag bleibt sichtbar, damit man im QGIS die Korrektur überprüfen kann. |
-| `is_implausible_grad` | `1` falls `gradient_smooth_pct > --steep-flag-threshold` (Default 30 %). Der Gradient-Wert wird **nicht** gekappt — downstream kann selbst entscheiden, ob diese Ways gefiltert, gekappt oder hervorgehoben werden sollen. |
-| `slope_1_fwd_pct` / `slope_1_bwd_pct` | Längengewichteter Anteil des Ways in der Steigungs-Klasse **2-4 %**. `fwd_pct` = Anteil der bei Vorwärts-Traversierung 2-4 % bergauf hat; `bwd_pct` analog für die Rückwärts-Traversierung (also 2-4 % Gefälle vorwärts). Berechnet auf dem **geglätteten** Profil. |
-| `slope_2_fwd_pct` / `slope_2_bwd_pct` | Anteil in **4-6 %** Steigung. |
-| `slope_3_fwd_pct` / `slope_3_bwd_pct` | Anteil in **6-10 %** Steigung. |
-| `slope_4_fwd_pct` / `slope_4_bwd_pct` | Anteil in **10 %+** Steigung. |
+| `gradient_abs_avg_pct` | **Rohe** durchschnittliche absolute Steigung in Prozent: längengewichtetes Mittel über `\|dh\|/dl` pro Segment, mathematisch `(gain + loss) / length`. **Empfindlich auf DEM-Rauschen.** |
+| `gradient_smooth_pct` | **Savitzky-Golay-geglättete** Steigung (Fenster `--smooth-window` Samples auf den OSM-Knoten). Achtung: das Fenster zählt Samples, nicht Meter – dicht gemappte Ways werden kaum geglättet; Ways mit weniger Samples als das Fenster (kurz, wenige Knoten) bekommen keinen Wert. |
+| `gradient_endpoint_pct` | **Endpunkt-Steigung**: `\|h_letzter_valid - h_erster_valid\| / Wegstrecke × 100`. Rausch-robust, blind für alles dazwischen. |
+| `elevation_gain_m` / `elevation_loss_m` | Aufsummierte positive/negative Höhendifferenz auf dem Roh-Profil. |
+| `slope_1..4_fwd/bwd_pct` | Längengewichtete Anteile in den Klassen 2-4 / 4-6 / 6-10 / 10+ %, getrennt nach Richtung, auf dem Savitzky-Golay-Profil. |
+| `n_samples` | Anzahl der Höhen-Samples der klassischen Metriken. |
+| `is_bridge_or_tunnel` | `1` bei `bridge`, `tunnel` oder `covered` (≠ `no`). Klassische Spalten sind dann 0 (wie bisher). |
+| `is_bridge_adjacent` | `1`, wenn der erste oder letzte Node Endknoten einer Brücke/eines Tunnels ist. |
+| `is_implausible_grad` | `1` falls `gradient_smooth_pct > --steep-flag-threshold` (Default 30 %). |
+| `gradient_wh_pct` | **Robust (Whittaker)**: mittlere \|Steigung\| des gleichmäßig abgetasteten, in Metern geglätteten Profils. Für Brücken/Tunnel zwischen den Anschluss-Ways interpoliert. |
+| `grade_wh_net_pct` | Netto-Steigung **mit Vorzeichen** in Way-Richtung (positiv = bergauf), aus den geglätteten Endhöhen. |
+| `max_grade_wh_pct` | Steilste mittlere Steigung über `--wh-max-window-m` Meter (Default 50). |
+| `elevation_gain_wh_m` / `elevation_loss_wh_m` | Auf-/Abstieg auf dem geglätteten Profil mit Hysterese (`--gain-hysteresis-m`). |
+| `noise_rms_m` | Streuung des Roh-Profils um die Glättung – Hinweis auf DEM-Rauschen oder Fehllage der Geometrie. |
 
-### Welche Gradient-Spalte für was?
+### Welche Spalte für was?
 
 | Anwendung | Empfehlung |
 | --- | --- |
-| QGIS-Symbology, normale Auswertung | `gradient_smooth_pct` |
-| Endpunkt-zu-Endpunkt-Anstieg (z.B. "wie viel höher ist B als A?") | `gradient_endpoint_pct` (mit Vorzeichen aus `gain - loss` falls signed gebraucht) |
-| Vergleich mit alten Auswertungen aus dieser Pipeline | `gradient_abs_avg_pct` |
-| Welligkeit erkennen (echte Auf-Ab-Bewegung) | `gradient_smooth_pct - gradient_endpoint_pct` |
-| DEM-Rauschen identifizieren | `gradient_abs_avg_pct - gradient_smooth_pct` |
-| Verteilung der Steigung über die Wegstrecke | `slope_1..4_fwd/bwd_pct` |
+| Einfärben, Auswertungen, Routing | `gradient_wh_pct` |
+| Richtung zählt (bergauf/bergab) | `grade_wh_net_pct` |
+| Steilstes Stück (Rad) | `max_grade_wh_pct` |
+| Vergleich mit alten Auswertungen | `gradient_smooth_pct` / `gradient_abs_avg_pct` |
+| Datenqualität prüfen | `noise_rms_m` |
+
+`compare_variants.py` vergleicht die Metriken über mehrere Runs (DEM, Zoom, Glättung) und gegen OSM-`incline`-Tags.
 
 ### Gates und Sonderfälle
 
-- **Mindestlänge** (`--min-length-m`, Default 15 m): Ways unter dieser Länge bekommen alle drei Gradient-Spalten leer (CSV-leerstring → NaN beim Lesen). Grund: bei Mikro-Ways unter ~15 m wird jeder einzelne DEM-Sample-Wackler zu absurden Steigungen (siehe Abschnitt "Methodik" weiter unten). Gain/Loss bleiben trotzdem berechnet, weil das Roh-Information ist.
-- **Brücken/Tunnel**: Alle drei Gradient-Spalten und Gain/Loss = 0. Grund: das DEM bildet das Gelände unter dem Bauwerk ab, nicht das Bauwerk selbst — eine Brücke über einem Tal würde sonst gigantische Scheinsteigungen produzieren.
-- **Implausibel steile Ways**: Werte `gradient_smooth_pct > 30 %` werden nicht gekappt, sondern in `is_implausible_grad` markiert. Ist meistens entweder ein DEM-Artefakt (Kante zu einem Gebäude, Felswand) oder eine echte sehr steile Forst-/Almstraße.
-- **DEM-Lücken** (NoData): NaN-Höhen werden in `savgol_smooth` und `gradient_endpoint_pct` linear interpoliert, damit nicht der ganze Way ausfällt. Wenn alle Samples NoData sind, bleiben alle drei Gradient-Spalten leer.
+- **Mindestlänge** (`--min-length-m`, Default 15 m): kürzere Ways bekommen keine Gradient-Werte.
+- **Brücken/Tunnel/überdeckt**: klassische Spalten 0 (kompatibel), Whittaker-Spalten interpoliert (siehe Methodik).
+- **Implausibel steile Ways** werden nicht gekappt, nur markiert.
+- **DEM-Lücken** (NoData, fehlende Kacheln): in beiden Verfahren überbrückt; komplett ohne Daten bleibt der Way leer.
 
-### FlatGeobuf-Spalten (optional)
+## Höhenquellen (`--dem`)
 
-Enthält alle CSV-Spalten plus:
+| Angabe | Quelle |
+| --- | --- |
+| `input/dtm.tif` | GeoTIFF über rasterio (bilinear oder `--sample-method nearest`) |
+| `mapterhorn` | Mapterhorn direkt (`https://download.mapterhorn.com/`, HTTP-Range-Requests) |
+| `mapterhorn:https://…/` | eigener Mirror im Mapterhorn-Layout, z. B. im B2-Bucket |
+| `mapterhorn:input/dem/` | lokaler Ordner mit `6-x-y.pmtiles` (z. B. aus `pmtiles extract`) |
+| `input/ausschnitt.pmtiles` | ein einzelnes Terrarium-PMTiles |
 
-- **Geometrie** als `LineString` in EPSG:4326.
-- **Promoted OSM-Tags** als eigene Spalten: `highway`, `name`, `ref`, `surface`, `smoothness`, `maxspeed`, `oneway`, `lanes`, `bridge`, `tunnel`, `access`, `bicycle`, `foot`.
-- **`tags_json`** mit allen restlichen OSM-Tags als JSON-String, falls man später noch was rausziehen will.
+Mapterhorn legt z0–12 in `planet.pmtiles` und z13+ in Teilarchiven pro z6-Kachel (`6-x-y.pmtiles`) ab. Die Höhen sind je Zoomstufe gerundet:
 
-## Installation
+| Zoom | Pixel (Berlin) | Höhenraster |
+| --- | --- | --- |
+| 13 | ~5,8 m | 25 cm |
+| 14 | ~2,9 m | 12,5 cm |
+| 15 | ~1,5 m | 6,25 cm |
 
-Empfohlen mit [uv](https://github.com/astral-sh/uv):
-
-```bash
-uv init --bare
-uv add numpy osmium rasterio pyproj tqdm
-# Nur falls --out-fgb genutzt wird:
-uv add geopandas shapely pyogrio
-```
-
-Zusätzlich wird [osmium-tool](https://osmcode.org/osmium-tool/) als Kommandozeilen-Tool empfohlen, um große PBFs vorzufiltern (siehe unten).
-
-## Nutzung
-
-### Basis: nur CSV
-
-```bash
-uv run python way_gradients.py \
-    --pbf input/saarland-260122-highways.osm.pbf \
-    --dem "input/DTM Germany 20m v3b by Sonny.tif" \
-    --out output/saarland_gradients.csv
-```
-
-### Mit FlatGeobuf für Tile-Pipeline und QGIS
-
-```bash
-uv run python way_gradients.py \
-    --pbf input/saarland-260122-highways.osm.pbf \
-    --dem "input/DTM Germany 20m v3b by Sonny.tif" \
-    --out output/saarland_gradients.csv \
-    --out-fgb output/saarland_gradients.fgb
-```
-
-Das FlatGeobuf ist räumlich sortiert (Hilbert-Curve). Tippecanoe liest FGB direkt — `viz/preprocessing/build_pmtiles.sh` braucht damit keinen ogr2ogr-Zwischenschritt mehr. QGIS liest FGB ebenfalls; der Spatial-Index wird beim ersten Öffnen automatisch aufgebaut.
-
-### Mit Geometrie-Vereinfachung (für schnelleres QGIS-Rendering)
-
-```bash
-uv run python way_gradients.py \
-    --pbf input/saarland-260122-highways.osm.pbf \
-    --dem "input/DTM Germany 20m v3b by Sonny.tif" \
-    --out output/saarland_gradients.csv \
-    --out-fgb output/saarland_gradients.fgb \
-    --simplify-m 5
-```
-
-Douglas-Peucker mit 5 m Toleranz reduziert die Stützpunkte oft um 30-50 %, optisch in der Karte kaum erkennbar. Die Höhenmetriken werden auf der **Original-Geometrie** berechnet, nur die gespeicherte Visualisierungs-Geometrie wird vereinfacht.
-
-### Default-Gates anpassen
-
-```bash
-# Strengere Mindestlänge und niedrigeres Implausibilitäts-Flag:
-uv run python way_gradients.py \
-    --pbf input/baden-wuerttemberg-highways.osm.pbf \
-    --dem "input/DTM Germany 20m v3b by Sonny.tif" \
-    --out output/bw_gradients.csv \
-    --min-length-m 25 \
-    --steep-flag-threshold 25
-```
-
-```bash
-# Breitere Glättung für 50-m-DEMs:
-uv run python way_gradients.py \
-    --pbf input/germany-highways.osm.pbf \
-    --dem "input/DTM Germany 50m v3b by Sonny.tif" \
-    --out output/de_gradients.csv \
-    --resample-m 50 \
-    --smooth-window 7
-```
+Allein die Rundung erzeugt auf z13 bei 10 m Abstand rund 1 % Steigungsrauschen, auf z14 die Hälfte. **Default ist daher z14**; fehlt eine Kachel, wird auf die nächstniedrigere Stufe ausgewichen. Lizenzen: [mapterhorn.com/attribution](https://mapterhorn.com/attribution) – die meisten Länder verlangen Namensnennung.
 
 ## CLI-Optionen
 
 | Flag | Default | Beschreibung |
 | --- | --- | --- |
-| `--pbf` | *required* | Eingabe-OSM-PBF-Datei. |
-| `--dem` | *required* | GeoTIFF mit Höhendaten. CRS wird automatisch erkannt. |
-| `--out` | *required* | Ziel-Pfad für die CSV. |
-| `--out-fgb` | — | Optional: Ziel-Pfad für das FlatGeobuf. Ohne Angabe wird kein FGB geschrieben. |
-| `--resample-m` | `25.0` | Maximaler Abstand zwischen Höhen-Stützpunkten in Metern. Sollte ungefähr der DEM-Zellgröße entsprechen — Sampling deutlich feiner als das DEM fügt nur Rauschen hinzu, kein Signal. Niedriger = genauer, langsamer. |
-| `--simplify-m` | `0.0` | Douglas-Peucker-Toleranz in Metern für die Geometrie im FGB. 0 = keine Vereinfachung. Sinnvolle Werte: 2-10. Beeinflusst **nicht** die Höhenberechnung. |
-| `--target-crs` | `EPSG:25832` | Metrisches CRS für Längen- und Resampling-Berechnungen. Default ist UTM32N (passt für Deutschland). |
-| `--sample-method` | `bilinear` | Höhen-Sampling-Methode: `bilinear` (Default) oder `nearest`. Bilinear interpoliert aus den 4 umliegenden Pixeln und reduziert den DEM-Sample-Rauschanteil deutlich (auf einem 20-m-DEM ist `gradient_abs_avg_pct` ca. 30 % niedriger auf flachem Gelände). `nearest` entspricht dem ursprünglichen `rasterio.sample()`-Verhalten und ist v.a. zum Reproduzieren alter Outputs sinnvoll. |
-| `--min-length-m` | `15.0` | Mindestlänge in Metern, ab der überhaupt eine Steigung berechnet wird. Kürzere Ways bekommen alle drei Gradient-Spalten leer (Mikro-Ways sind extrem rauschanfällig). |
-| `--smooth-window` | `5` | Fenstergröße in Samples für die Savitzky-Golay-Glättung bei `gradient_smooth_pct`. Muss ungerade und ≥3 sein. Bei `--resample-m=25` deckt ein Fenster von 5 etwa 125 m ab. Größeres Fenster = stärkere Glättung = mehr Rauschunterdrückung, aber echte kurze Steilstücke werden auch stärker gedämpft. |
-| `--smooth-polyorder` | `2` | Polynom-Grad für Savitzky-Golay. Muss `< smooth-window` sein. 2 ist klassisch und passt fast immer. |
-| `--steep-flag-threshold` | `30.0` | Über diesem `gradient_smooth_pct` wird `is_implausible_grad=1` gesetzt. Der Wert wird **nicht** gekappt, nur markiert. |
+| `--pbf` | *required* | Eingabe-OSM-PBF (vorher mit `osmium tags-filter … w/highway` filtern). |
+| `--dem` | *required* | Höhenquelle, siehe oben. |
+| `--dem-zoom` | `14` | Zoomstufe für PMTiles-Quellen. |
+| `--dem-cache-tiles` | `768` | Dekodierte DEM-Kacheln im Speicher (je ~1 MiB). |
+| `--out` | *required* | Ziel-CSV. |
+| `--out-parquet` | — | GeoParquet (WKB, GeoParquet 1.1), streamend geschrieben; liest manby direkt. |
+| `--out-fgb` | — | FlatGeobuf für QGIS (hält alle Records im Speicher). |
+| `--target-crs` | `EPSG:25832` | Metrisches CRS (für Ostdeutschland `EPSG:25833`). |
+| `--resample-m` | `25` | Maximaler Stützpunktabstand der klassischen Metriken. |
+| `--simplify-m` | `0` | Douglas-Peucker-Toleranz für die Geo-Ausgaben (beeinflusst die Höhen nicht). |
+| `--sample-method` | `bilinear` | Nur GeoTIFF: `bilinear` oder `nearest`. |
+| `--min-length-m` | `15` | Mindestlänge für Gradient-Werte. |
+| `--smooth-window` / `--smooth-polyorder` | `5` / `2` | Savitzky-Golay (klassisch). |
+| `--steep-flag-threshold` | `30` | Schwelle für `is_implausible_grad`. |
+| `--wh-spacing-m` | `5` | Whittaker: Abtastabstand in Metern. |
+| `--wh-cutoff-m` | `80` | Whittaker: Glättungslänge (Grenzwellenlänge) in Metern. |
+| `--wh-bridge-buffer-m` | `10` | Whittaker: so viele Meter an Brückenanschlüssen ignorieren. |
+| `--wh-max-window-m` | `50` | Fensterlänge für `max_grade_wh_pct`. |
+| `--gain-hysteresis-m` | `0.5` | Hysterese für `elevation_gain/loss_wh_m`. |
 
 ## Methodik
 
 ### Höhensampling
 
-Pro Way werden die Original-Nodes verwendet und in das `--target-crs` projiziert. Wenn ein Segment länger als `--resample-m` ist, werden zusätzliche Stützpunkte eingefügt. Damit verhindert man, dass lange gerade Wegstücke mit nur zwei Endpunkten beprobt werden und Höhenänderungen dazwischen verloren gehen.
+Die klassischen Metriken nutzen die Original-Nodes und fügen bei Segmenten über `--resample-m` Zwischenpunkte ein. Gesampelt wird bilinear zwischen den vier umliegenden **Pixelmittelpunkten** (bis zu dieser Version lag die Interpolation beim GeoTIFF um einen halben Pixel versetzt).
 
-Die Stützpunkte werden ins DEM-CRS zurückprojiziert und dann gesampelt — per Default bilinear über die 4 umliegenden Pixel (s. `--sample-method`). NoData-Pixel kriegen Gewicht 0, fallen also aus der bilinearen Mittelung raus; wenn alle 4 Ecken NoData sind, wird der Sample-Wert NaN.
+### Klassische Metriken
 
-**Warum bilinear statt nearest-neighbor?** Mit nearest-neighbor (was `rasterio.sample()` macht) snappt jeder Sample-Punkt zum nächsten Pixel-Mittelpunkt. Zwei dicht aufeinanderfolgende Sample-Punkte können entweder auf denselben Pixel fallen (Δh = 0) oder auf benachbarte Pixel mit voller Pixel-zu-Pixel-Differenz inklusive Rauschen — abhängig allein von der zufälligen Lage des Way-Verlaufs relativ zum DEM-Raster. Das treibt den scheinbaren Δh zwischen Samples künstlich hoch. Bei bilinearer Interpolation sind die Werte räumlich korreliert (überlappende 2×2-Nachbarschaften), und der Rausch-Anteil pro Sample-Paar reduziert sich entsprechend. Auf einem 20-m-DEM in Saarland fällt der Rauschboden für `gradient_abs_avg_pct` damit von p95 ≈ 6.3 % auf ≈ 4.3 %.
+`gradient_abs_avg_pct` mittelt `|dh|/dl` über alle Segmente und erbt damit das DEM-Rauschen: bei σ ≈ 1 m und 25 m Abstand entstehen auf ebener Straße schnell 4–5 %. `gradient_smooth_pct` glättet vorher mit Savitzky-Golay, `gradient_endpoint_pct` vergleicht nur Anfang und Ende. Zwei Schwächen der SG-Variante haben zur Whittaker-Variante geführt:
 
-### Die drei Gradient-Metriken im Detail
+1. Das Fenster zählt Samples, und die hängen an den OSM-Knoten. In einem synthetischen Test (flaches 20-m-DEM, 0,5 m Rauschen) lag der Rauschboden desselben 500-m-Ways mit 2 Knoten bei 0,66 %, mit einem Knoten alle 4 m bei 2,03 %.
+2. Ways mit weniger Samples als das Fenster (kurz, wenige Knoten) bekommen gar keinen Wert.
 
-#### `gradient_abs_avg_pct` — roh, ungefiltert
+### Whittaker-Variante
 
-Pro Segment wird `|Δh| / Δl` berechnet, dann längengewichtet über alle gültigen Segmente gemittelt. Mathematisch ist das identisch zu `(gain + loss) / length`.
+1. Das Profil wird **gleichmäßig** alle `--wh-spacing-m` Meter abgetastet, unabhängig von der Knotendichte.
+2. Ein Whittaker-Glätter (Eilers 2003) löst `min Σ w (y − z)² + λ Σ (Δ²z)²`. λ folgt aus der Glättungslänge in Metern, also glättet jeder Way gleich stark. Bei großem λ geht die Lösung in die Regressionsgerade über – kurze Ways bekommen eine robuste mittlere Steigung.
+3. NoData und die ersten/letzten `--wh-bridge-buffer-m` Meter an Brückenanschlüssen bekommen Gewicht 0 und werden überbrückt; es gibt kein künstliches Abflachen an den Enden.
+4. Kennzahlen: mittlere \|Steigung\|, Netto-Steigung mit Vorzeichen, steilste 50 m, Auf-/Abstieg mit Hysterese, Rest-Streuung.
 
-Das **Problem mit DEM-Rauschen**: Bei einem 20-m-DEM hat jedes einzelne Höhen-Sample typisch ±1 m vertikale Unsicherheit. Wenn du an benachbarten Punkten (z.B. alle 25 m) samplst, hat die Differenz `Δh` einen Rausch-Anteil von ~1.4 m. Das ergibt eine apparente Steigung von ~1.4/25 = 5.6 % — und zwar selbst auf einer komplett ebenen Straße. Über viele Segmente eines langen Ways akkumuliert sich das nicht (das Mittel bleibt), aber für jeden einzelnen Way bleibt der Rauschboden vorhanden.
-
-**Konkretes Beispiel:** Ein 481 m langer Way auf flachem Saarland-Gelände bekommt mit dieser Metrik typisch 4-5 % Steigung, allein durch DEM-Rauschen. Das ist nicht die echte Steigung der Straße, sondern eine Eigenschaft der Datenpipeline.
-
-#### `gradient_smooth_pct` — Savitzky-Golay-geglättet
-
-Das Höhenprofil wird vor der Differenz-Berechnung mit einem Savitzky-Golay-Filter geglättet (Window = `--smooth-window`, polyorder = `--smooth-polyorder`). Der Filter fittet lokal ein Polynom zweiten Grades durch ein Fenster von Samples und ersetzt jeden Wert durch den Polynom-Wert an dieser Stelle.
-
-Was das physikalisch macht: hochfrequentes Rauschen (Sample-zu-Sample-Variation, die nicht ins lokale Polynom passt) wird unterdrückt. Niederfrequente Geländeformen (langsame Hügel, gleichmäßige Steigungen) bleiben praktisch unverändert. Danach wird wieder das normale `|dh|/dl`-Mittel berechnet — aber jetzt auf einem rauscharmen Profil.
-
-**Trade-off:** Echte kurze Steilstufen (Brückenrampen, Felsabbrüche) werden ebenfalls leicht gedämpft. Bei zu großem Fenster verlierst du Detail; bei zu kleinem hilft die Glättung kaum. Default `window=5` bei `resample-m=25` deckt ~125 m ab — guter Kompromiss für die meisten Anwendungen.
-
-NaN-Samples im Profil (DEM-Lücken) werden vor dem Filter linear interpoliert, damit nicht ganze Fenster invalidiert werden. An den Rändern wird der Randwert repliziert ('edge'-Padding), nicht reflektiert — das wäre eine künstliche Symmetrie-Annahme an Way-Enden.
-
-**Auf dem 481-m-Beispiel** reduziert die Glättung den Wert von ~4.4 % auf ~1-2 % — näher an der Realität, ohne dabei echte Steigungen zu killen.
-
-#### `gradient_endpoint_pct` — nur Anfang und Ende
-
-`|h_letzter_valid - h_erster_valid| / Wegstrecke × 100`. Komplett blind für alles auf der Strecke dazwischen.
-
-Vorteil: Das Rauschen mittelt sich nicht über viele Samples auf — du hast genau zwei Sample-Punkte, also genau einen Δh-Rausch-Anteil über die ganze Wegstrecke. Bei 481 m und σ=1 m DEM-Rauschen ist der Noise-Floor `~1.4 m / 481 m = 0.3 %` — Größenordnungen besser als `abs_avg`.
-
-Nachteil: ein Weg, der 10 m hoch und gleich 10 m wieder runter geht, bekommt hier `endpoint_pct = 0`. Das ist mathematisch korrekt ("am Ende bist du auf gleicher Höhe wie am Anfang"), aber für Rad-/E-Bike-Anwendungen ist das irreführend — der Berg ist real. Ein einzelner kaputter Endpunkt (Hausdach, DEM-Lücke) wirkt sich auch deutlich stärker aus als bei den gemittelten Metriken.
-
-Deshalb am besten in Kombination mit `gradient_smooth_pct` lesen: wenn die beiden weit auseinanderliegen, hat die Strecke Welligkeit.
-
-### Elevation Gain / Loss
-
-Aufsummierte positive bzw. negative Höhendifferenzen zwischen aufeinanderfolgenden Stützpunkten — immer auf dem **Roh-Profil**, ungefiltert. Klassische Ascent/Descent-Definition wie in GPX-Tools. Hat denselben DEM-Rauschen-Bias wie `gradient_abs_avg_pct` (die beiden sind mathematisch verwandt), bleibt aber als ehrliche Roh-Information erhalten.
-
-### Steigungs-Klassen-Anteile (`slope_1..4_fwd/bwd_pct`)
-
-Acht zusätzliche Spalten geben pro Way die längengewichteten Anteile in vier disjunkten Steigungs-Klassen aus, getrennt nach Vorwärts- und Rückwärts-Traversierung. Die Klassen-Grenzen sind an die Konvention aus [RSGInc/ladot_analysis_dataprep](https://github.com/RSGInc/ladot_analysis_dataprep) angelehnt, hier aber **disjunkt** definiert (jedes Segment landet in genau einer Klasse).
-
-| Klasse | Steigungs-Bereich |
-| --- | --- |
-| `slope_1` | 2-4 % |
-| `slope_2` | 4-6 % |
-| `slope_3` | 6-10 % |
-| `slope_4` | 10 %+ |
-
-**Signed und richtungsabhängig**: `fwd` zählt den Anteil des Ways, der bei Vorwärts-Traversierung in der Steigungs-Klasse liegt (also bergauf in Way-Richtung). `bwd` ist der entsprechende Anteil bei Rückwärts-Traversierung (= bergab in Way-Richtung). Da die Bins disjunkt sind, summieren sich `slope_1..4_fwd_pct + slope_1..4_bwd_pct + (flacher Anteil unter 2 %)` zu 100 % je Way. Flache Segmente unter 2 % tauchen in keiner Klasse auf — der Restbetrag zu 100 % verteilt sich auf "flach".
-
-**Berechnet auf dem geglätteten Profil**: Würde man die Klassen aus dem Roh-Profil bestimmen, lägen viele eigentlich-flache Segmente durch DEM-Rauschen falsch in der 2-4 %- oder 4-6 %-Klasse. Durch die Glättung wird dieser systematische Falsch-Positiv-Bias deutlich reduziert.
-
-**Beispiel-Interpretation**: Way 581877035 (61 m lange private Einfahrt, `gradient_smooth_pct = 3.1 %`): `slope_1_fwd_pct = 8.4 %`, `slope_2_fwd_pct = 15.7 %`, `slope_3_fwd_pct = 20.6 %`, `slope_4_fwd_pct = 0 %`, alle `bwd` = 0. Heißt: ca. 5 m sind bei Vorwärts-Traversierung 2-4 % bergauf, 10 m sind 4-6 % bergauf, 13 m sind 6-10 % bergauf, kein Stück über 10 %. Die restlichen ~33 m sind flach (< 2 %). Es gibt also einen klar bergauf führenden Mittelteil mit flachen Anfangs- und End-Abschnitten.
+Im synthetischen Test oben liegt der Rauschboden bei 0,62 % – mit 2 Knoten wie mit Knoten alle 4 m – und auch 70-m-Ways bekommen einen Wert.
 
 ### Brücken, Tunnel, überdeckte Strecken
 
-Ways mit `bridge=*`, `tunnel=*` oder `covered=*` (jeweils ≠ `no`) werden geflaggt (`is_bridge_or_tunnel=1`) und mit allen drei Steigungs-Spalten und Gain/Loss = 0 belegt. Die Länge wird trotzdem korrekt berechnet. Das DEM bildet hier nicht die Straßenhöhe ab — bei einer Brücke das Gelände drunter (Bach, Tal), bei einem Tunnel die Topographie darüber, bei `covered=yes` (z.B. Straße unter Eisenbahnbrücke) oft die überdeckende Struktur. Eine Höhenmetrik wäre in allen drei Fällen sinnlos.
+Das DEM zeigt dort das Gelände unter bzw. über dem Bauwerk. Die klassischen Spalten bleiben 0. Für die Whittaker-Spalten werden die Knoten der entkoppelten Ways zwischen den Höhen der Anschluss-Ways interpoliert (harmonische Interpolation je Zusammenhangskomponente, für eine einfache Kette linear entlang der Strecke). GraphHopper und openrouteservice interpolieren Brücken und Tunnel ebenso.
 
-### Anschluss-Ways an Brücken/Tunneln (`is_bridge_adjacent`)
+### Verarbeitung
 
-Wenn ein normaler Way mit seinem Endpunkt an einer Brückenkante anschließt, sitzt dieser Endpunkt geometrisch auf Straßenhöhe (Brückenkante), aber das DEM zeigt dort das Gelände drunter — ein Höhenunterschied von oft 5-15 m. Das erste oder letzte Segment des Anschluss-Ways hätte ohne Korrektur eine künstliche "Steigung" durch diesen Sprung; gerade bei kurzen Anschluss-Ways kann das die Steigung um zweistellige Prozentpunkte verfälschen.
+Pass 1 zählt die Ways und sammelt die Endknoten entkoppelter Ways, Pass 2 sammelt die Geometrien. Danach werden die Ways in räumlicher Reihenfolge (Morton-Ordnung der z14-Kachel) berechnet, damit der Kachel-Cache der PMTiles-Quelle trifft, und zum Schluss die Brücken/Tunnel. Die Geometrien liegen dafür im Speicher; für ein großes Bundesland sind das wenige GB.
 
-Die Pipeline erkennt diese Fälle, indem sie im ersten PBF-Pass die End-Node-IDs aller bridge/tunnel/covered Ways einsammelt und im zweiten Pass für jeden normalen Way prüft, ob sein erster oder letzter Node in der Set steht. Trifft das zu, wird der entsprechende DEM-Sample auf NaN gesetzt. Der Savitzky-Golay-Filter interpoliert den fehlenden Wert anschließend linear aus den nächsten gültigen Samples — damit verschwindet der Sprung, ohne dass ein Sample-Punkt komplett verloren geht.
+## Kacheln für die Viz
 
-Der Flag `is_bridge_adjacent=1` bleibt im Output, damit man im QGIS die korrigierten Ways visuell separat einfärben kann. In Saarland trifft das auf etwa 6 % der Ways zu (~4.700 von 80.400). Bei Stichproben-Vergleichen sieht man typische Korrekturen von 5-9 Prozentpunkten im `gradient_smooth_pct` bei den am stärksten betroffenen Ways.
+`viz/preprocessing/build_pmtiles.sh <input.parquet|.fgb> [name]` ruft manby mit den bisherigen tippecanoe-Optionen auf und schreibt MLT direkt nach `viz/data/<name>.mlt.pmtiles` (Details in `viz/preprocessing/MLT.md`). `upload_pmtiles.sh` synct sie in den B2-Bucket.
 
-**Limitation**: erkannt werden nur Anschlüsse an den **Endknoten** anderer Brücken-Ways. Mid-Verbindungen (T-Einmündungen mitten auf einer Brücke) werden nicht erfasst. Das sind in OSM seltene Fälle, aber falls wichtig: einfach in `WayCounter.way()` alle Nodes statt nur Endknoten in die Set aufnehmen.
+In der Viz:
+- Metrik **„Robust"** färbt nach `gradient_wh_pct`.
+- Ways ohne Wert in der gewählten Metrik sind **grau** statt als 0 % eingefärbt.
+- Das Live-Profil nutzt Mapterhorn z14 bilinear, also dieselbe Stufe wie die Pipeline.
+- `?pmtiles=<url>` (auch mehrere, kommagetrennt) zeigt beliebige Archive an, z. B. ein frisch gebautes Tileset aus dem Bucket.
 
-## Plausibilitäts-Analyse
+## GitHub Actions
 
-Im Repo liegt `analyze_gradients.py`, das eine erzeugte CSV einliest und Verteilungen, Auffälligkeiten und Beispiel-Kandidaten ausgibt:
+| Workflow | Zweck |
+| --- | --- |
+| `tests.yml` | Unit- und End-to-end-Tests mit synthetischen Daten (inkl. manby-Build), bei jedem Push/PR. |
+| `gradients.yml` | Pro Region Geofabrik → Mapterhorn-Ausschnitt → Steigungen → GeoParquet; dann zusammenführen, Grenz-Duplikate entfernen, MLT-PMTiles bauen, optional nach B2. Manuell (Regionen, Zoom, Name) oder monatlich für alle Länder. |
+| `benchmark-berlin.yml` | Berlin mit z14/z15 und drei Glättungslängen (optional Sonny-DTM), Vergleich als Job-Summary. Manuell oder per Label `benchmark` am PR. |
+| `mirror-mapterhorn.yml` | Spiegelt einen Mapterhorn-Ausschnitt (Default Deutschland, z13–14) in den B2-Bucket. Erst mit `dry_run` die Größen ansehen. |
 
-```bash
-uv run python analyze_gradients.py output/saarland_gradients.csv
-```
+Einstellungen unter Settings → Secrets and variables → Actions:
 
-Was du da bekommst:
+- Secrets `B2_APPLICATION_KEY_ID`, `B2_APPLICATION_KEY` (nur für Upload/Mirror)
+- Variable `B2_BUCKET_NAME` (Default `gradients2osm`)
+- Variable `DEM_BASE`, sobald der Mirror steht, z. B. `https://tiles.vizsim.de/file/gradients2osm/mapterhorn/`
+- Variable `SONNY_DTM_URL` (optional, für den Benchmark-Vergleich)
 
-- Verteilungs-Quantile + ASCII-Histogramme für Länge und für jede der drei Gradient-Spalten
-- Anteil "kurz & steil", "implausibel steil", "Bridge/Tunnel", "ohne DEM-Sample"
-- **Noise-Inflation**: Ways, bei denen `abs_avg - smooth > 2 pp` — also Stellen, wo die Glättung erkennbar Rauschen rausgenommen hat
-- **Welligkeit erkannt**: Ways, bei denen `smooth - endpoint > 2 pp` — also Stellen mit echter Auf-Ab-Bewegung, die der Endpunkt-Vergleich nicht sieht
-- **Rausch-Boden-Schätzung**: für definitiv-flache Ways (kleiner Netto-Drift, ausreichend lang) werden die drei Gradient-Verteilungen verglichen — gut um den DEM-Rauschen-Charakter der konkreten Pipeline zu sehen
+Die Runner für öffentliche Repos haben 4 vCPU, 16 GB RAM und 14 GB SSD bei max. 6 h pro Job. Jede Region läuft in einem eigenen Job und zieht nur ihren DEM-Ausschnitt; Zwischenergebnisse wandern als Artefakte (3 Tage) zum Tiles-Job.
 
-Auf einem 20-m-Sonny-DTM in Saarland sieht der Rauschboden bei nachweislich flachen Wegen mit der Default-Konfiguration (bilinear) so aus:
+## Werkzeuge im Repo
 
-- `gradient_abs_avg_pct`: p50 = 1.1 %, p95 = 4.3 %
-- `gradient_smooth_pct`: p50 = 0.8 %, p95 = 3.9 %
-- `gradient_endpoint_pct`: p50 = 0.2 %, p95 = 0.5 %
-
-Mit `--sample-method=nearest` (zum Vergleich) liegt der Rauschboden bei `abs_avg_pct` etwa 30 % höher (p95 ≈ 6.3 %), bei `smooth_pct` und `endpoint_pct` ist der Unterschied kleiner, weil diese ohnehin weniger sample-rauschanfällig sind.
-
-Daran erkennt man auch, **welche Metrik für welche Anwendung** den geringsten systematischen Bias hat.
-
-Das Skript unterstützt auch ältere CSV-Outputs (nur `gradient_abs_avg_pct`), zeigt dann entsprechend weniger Auswertungen an.
-
-## Workflow-Beispiel: Saarland
-
-PBF von Geofabrik laden:
-
-```bash
-wget https://download.geofabrik.de/europe/germany/saarland-latest.osm.pbf
-```
-
-DEM beziehen (z.B. [Sonny LiDAR DTMs](https://sonny.4lima.de/) für 20 m Auflösung Europa).
-
-Vorfilterung der PBF auf Straßennetz (massiv schneller als ohne):
-
-```bash
-osmium tags-filter input/saarland-latest.osm.pbf w/highway \
-    -o input/saarland-260122-highways.osm.pbf
-```
-
-Steigungen berechnen:
-
-```bash
-uv run python way_gradients.py \
-    --pbf input/saarland-260122-highways.osm.pbf \
-    --dem "input/DTM Germany 20m v3b by Sonny.tif" \
-    --out output/saarland_gradients.csv \
-    --out-fgb output/saarland_gradients.fgb \
-    --simplify-m 5
-```
-
-In QGIS das FGB öffnen und z.B. Graduated Symbology auf `gradient_smooth_pct` setzen. Ways mit `is_implausible_grad = 1` separat einfärben, um Verdachtsfälle direkt zu sehen. Für Routing-Anwendungen können die `slope_*_fwd/bwd_pct`-Spalten direkt als Cost-Inputs in OpenTripPlanner o.ä. eingebunden werden.
-
-## Performance-Hinweise
-
-- **Streaming-Verarbeitung**: Die CSV wird zeilenweise geschrieben, kein RAM-Sammeln. Funktioniert auch für große Extrakte (Deutschland o.ä.).
-- **FlatGeobuf hält Records im Speicher**: Bei `--out-fgb` werden alle Datensätze für den finalen Write gepuffert. Für Saarland (~80k Ways) unkritisch. Bei Deutschland-Größenordnung (mehrere Millionen Ways) wird das zum Thema — dann nur CSV nutzen oder das Tool tile-weise laufen lassen.
-- **Vorfilterung mit `osmium tags-filter` ist quasi Pflicht** für alles ab Bundesland-Größe.
-- **DEM-CRS und Target-CRS**: Wenn beide übereinstimmen, sparst du dir eine Hin-und-Rück-Reprojektion pro Sample. Sonny-DTMs liegen typischerweise in UTM32N (EPSG:32632) vor, was zur Default-Konfiguration passt.
-- **Resampling vs. DEM-Auflösung**: Bei einem 20-m-DEM bringt `--resample-m` deutlich unter 20 kein zusätzliches Signal, nur mehr Rauschen und mehr Rechenzeit. Default 25 ist ein vernünftiger Kompromiss; bei einem 50-m-DEM lieber `--resample-m 50` und passend dazu z.B. `--smooth-window 7` setzen.
-
-## Beispiel-Output
-
-```text
-osm_id,length_m,gradient_abs_avg_pct,gradient_smooth_pct,gradient_endpoint_pct,elevation_gain_m,elevation_loss_m,slope_1_fwd_pct,slope_1_bwd_pct,slope_2_fwd_pct,slope_2_bwd_pct,slope_3_fwd_pct,slope_3_bwd_pct,slope_4_fwd_pct,slope_4_bwd_pct,n_samples,is_bridge_or_tunnel,is_bridge_adjacent,is_implausible_grad
-3998029,257,1.0,0.9,0.9,2.3,0.1,8.7,0.0,0.0,0.0,0.0,0.0,0.0,0.0,12,0,1,0
-3998240,100,4.5,3.5,4.5,3.4,-0.0,25.0,0.0,50.0,0.0,0.0,0.0,0.0,0.0,5,0,1,0
-4065354,336,2.6,2.2,2.1,0.9,7.8,0.0,4.4,0.0,14.5,0.0,4.0,0.0,0.0,18,0,0,0
-4065392,954,1.0,0.4,0.1,5.3,4.2,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,47,0,0,0
-4065457,862,3.0,1.8,0.2,11.4,13.0,6.2,17.9,0.0,0.6,2.7,2.1,1.2,0.0,52,0,0,0
-```
-
-Schnell-Interpretation:
-
-- `4065392` (954 m): alle drei Skalare niedrig, alle Slope-Klassen null. Ehrlich flacher Weg.
-- `3998240` (100 m, `is_bridge_adjacent=1`): nach Bridge-Adjacent-Korrektur landen 25 % der Strecke in 2-4 % fwd und 50 % in 4-6 % fwd. Slope_3/Slope_4 = 0, also keine extremen Steilstücke. Restliche 25 % sind flach. Konsistent mit `smooth=3.5 %`.
-- `4065457` (862 m): Mischprofil mit Anteilen in beiden Richtungen über alle Klassen. `gradient_endpoint_pct = 0.2 %` zeigt, dass Anfangs- und Endpunkt fast auf gleicher Höhe sind — `gain ≈ loss`. Die `slope_*`-Anteile summieren sich zu 6.2 + 17.9 + 0 + 0.6 + 2.7 + 2.1 + 1.2 + 0 = 30.7 % im Steigungs-Bereich, restliche ~69 % flach.
+- `analyze_gradients.py` – Plausibilitäts-Check einer CSV (Verteilungen, Rauschboden, Beispiele).
+- `compare_variants.py` – Vergleich mehrerer Runs, Markdown-Ausgabe.
+- `pipeline/` – Helfer für die Workflows (Regionsliste, Mapterhorn-Archive, Zusammenführen).
+- `uv run pytest` – Tests; `tests/synthetic.py` erzeugt Terrarium-PMTiles und ein PBF mit Brücke.
 
 ## Lizenz / Hinweise
 
-OSM-Daten unter ODbL. Höhendaten-Lizenz je nach Quelle prüfen (Sonny-DTMs sind unter CC-BY 4.0 mit Attribution-Pflicht).
+OSM-Daten unter ODbL. Höhendaten-Lizenz je nach Quelle: Mapterhorn listet alle Quellen unter [mapterhorn.com/attribution](https://mapterhorn.com/attribution) (für Deutschland u. a. dl-de/by-2-0, dl-de/zero-2-0, CC BY 4.0); Sonny-DTMs stehen unter CC BY 4.0.

@@ -1,0 +1,103 @@
+name: Benchmark Berlin
+
+# Rechnet Berlin mit mehreren Varianten (Zoomstufe, Glättungslänge, optional
+# Sonny-DTM) und vergleicht die Metriken in der Job-Summary.
+# Start: manuell oder per Label "benchmark" an einem Pull Request (läuft dann
+# auch bei jedem weiteren Push auf den PR, bis das Label entfernt wird).
+#
+# Optional: Repository-Variable SONNY_DTM_URL (GeoTIFF, z. B. ein Berlin-Ausschnitt
+# im B2-Bucket) für den Vergleich mit dem bisherigen Höhenmodell.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [labeled, synchronize]
+
+permissions:
+  contents: read
+
+env:
+  DEM_BASE: ${{ vars.DEM_BASE || 'https://download.mapterhorn.com/' }}
+  PMTILES_CLI_VERSION: 1.31.2
+
+jobs:
+  benchmark:
+    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'benchmark') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: true
+
+      - run: uv sync --locked
+
+      - name: Werkzeuge (osmium-tool, pmtiles-CLI)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq osmium-tool
+          pipeline/fetch.sh "https://github.com/protomaps/go-pmtiles/releases/download/v${PMTILES_CLI_VERSION}/go-pmtiles_${PMTILES_CLI_VERSION}_Linux_x86_64.tar.gz" pmtiles.tar.gz
+          sudo tar xzf pmtiles.tar.gz -C /usr/local/bin pmtiles
+
+      - name: OSM Berlin (Geofabrik)
+        run: |
+          mkdir -p input output
+          pipeline/fetch.sh https://download.geofabrik.de/europe/germany/berlin/berlin-latest.osm.pbf input/berlin.osm.pbf
+          osmium tags-filter input/berlin.osm.pbf w/highway -o input/highways.osm.pbf --overwrite
+
+      - name: Höhendaten z14 und z15 (Mapterhorn)
+        run: |
+          for z in 14 15; do
+            mkdir -p "input/dem$z"
+            uv run python pipeline/mapterhorn_archives.py --pbf input/highways.osm.pbf --zoom "$z" > "archives$z.txt"
+            BBOX=$(head -n 1 "archives$z.txt")
+            for a in $(tail -n +2 "archives$z.txt"); do
+              pmtiles extract "${DEM_BASE}${a}" "input/dem$z/${a}" --bbox="$BBOX" --minzoom="$z" --maxzoom="$z"
+            done
+          done
+          echo "::notice title=Höhendaten::z14 $(du -sh input/dem14 | cut -f1), z15 $(du -sh input/dem15 | cut -f1) nach ${SECONDS} s"
+
+      - name: Varianten rechnen
+        run: |
+          variant() {
+            name=$1; shift
+            uv run python way_gradients.py --pbf input/highways.osm.pbf --target-crs EPSG:25833 \
+              --out "output/$name.csv" --out-parquet "output/$name.parquet" "$@"
+          }
+          variant z14_c80  --dem mapterhorn:input/dem14 --dem-zoom 14 --wh-cutoff-m 80
+          variant z14_c50  --dem mapterhorn:input/dem14 --dem-zoom 14 --wh-cutoff-m 50
+          variant z14_c120 --dem mapterhorn:input/dem14 --dem-zoom 14 --wh-cutoff-m 120
+          variant z15_c80  --dem mapterhorn:input/dem15 --dem-zoom 15 --wh-cutoff-m 80
+          echo "::notice title=Varianten::4 Läufe über $(($(wc -l < output/z14_c80.csv) - 1)) Ways in ${SECONDS} s"
+
+      - name: Sonny-DTM (optional)
+        if: ${{ vars.SONNY_DTM_URL != '' }}
+        env:
+          SONNY_DTM_URL: ${{ vars.SONNY_DTM_URL }}
+        run: |
+          pipeline/fetch.sh "$SONNY_DTM_URL" input/sonny.tif
+          uv run python way_gradients.py --pbf input/highways.osm.pbf --target-crs EPSG:25833 \
+            --dem input/sonny.tif --out output/sonny_c80.csv --out-parquet output/sonny_c80.parquet
+
+      - name: Bericht
+        run: |
+          RUNS=()
+          for name in z14_c80 z14_c50 z14_c120 z15_c80 sonny_c80; do
+            if [ -f "output/$name.parquet" ]; then RUNS+=(--run "$name=output/$name.parquet"); fi
+          done
+          uv run python compare_variants.py "${RUNS[@]}" --markdown output/benchmark.md
+          cat output/benchmark.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Kacheln der Standardvariante (zum Anschauen in der Viz)
+        run: OUT_DIR=output viz/preprocessing/build_pmtiles.sh output/z14_c80.parquet berlin_benchmark
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: benchmark-berlin
+          path: |
+            output/benchmark.md
+            output/*.parquet
+            output/berlin_benchmark.mlt.pmtiles
+          retention-days: 14
