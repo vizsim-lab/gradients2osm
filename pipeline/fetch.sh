@@ -12,14 +12,15 @@ out="$2"
 rc=0
 for attempt in 1 2 3 4; do
   # --speed-limit/--speed-time: hängende Verbindungen (< 20 kB/s über 60 s) abbrechen und neu versuchen
-  if stats=$(curl -fsSL --connect-timeout 30 --speed-limit 20000 --speed-time 60 \
+  stats=$(curl -fsSL --connect-timeout 30 --speed-limit 20000 --speed-time 60 \
       --retry 3 --retry-connrefused --retry-delay 10 \
-      -w '%{size_download} %{time_total} %{speed_download}' -o "$out" "$url"); then
+      -w '%{size_download} %{time_total} %{speed_download}' -o "$out" "$url")
+  rc=$?
+  if [ "$rc" -eq 0 ]; then
     read -r size secs speed <<< "$stats"
     echo "::notice title=Download::${url##*/}: $((size / 1048576)) MB in ${secs%.*} s ($((${speed%.*} / 1048576)) MB/s)"
     exit 0
   fi
-  rc=$?
   echo "Versuch $attempt für $url fehlgeschlagen (curl exit $rc)" >&2
   sleep $((attempt * 15))
 done

@@ -61,10 +61,34 @@ jobs:
           pipeline/fetch.sh "https://github.com/protomaps/go-pmtiles/releases/download/v${PMTILES_CLI_VERSION}/go-pmtiles_${PMTILES_CLI_VERSION}_Linux_x86_64.tar.gz" pmtiles.tar.gz
           sudo tar xzf pmtiles.tar.gz -C /usr/local/bin pmtiles
 
+      - name: Kalenderwoche für den OSM-Cache
+        id: woche
+        run: echo "kw=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+
+      # Derselbe OSM-Stand für alle Läufe einer Woche (vergleichbare Zahlen) und ein
+      # Ersatz, falls Geofabrik gerade nicht erreichbar ist
+      - name: OSM Berlin aus dem Cache
+        id: osm-cache
+        uses: actions/cache@v6
+        with:
+          path: input/berlin.osm.pbf
+          key: osm-berlin-${{ steps.woche.outputs.kw }}
+          restore-keys: osm-berlin-
+
       - name: OSM Berlin (Geofabrik)
+        env:
+          CACHE_HIT: ${{ steps.osm-cache.outputs.cache-hit }}
         run: |
           mkdir -p input output
-          pipeline/fetch.sh https://download.geofabrik.de/europe/germany/berlin/berlin-latest.osm.pbf input/berlin.osm.pbf
+          if [ "$CACHE_HIT" = "true" ]; then
+            echo "::notice title=OSM::Stand dieser Woche aus dem Cache"
+          elif pipeline/fetch.sh https://download.geofabrik.de/europe/germany/berlin/berlin-latest.osm.pbf input/berlin.neu.osm.pbf; then
+            mv input/berlin.neu.osm.pbf input/berlin.osm.pbf
+          elif [ -f input/berlin.osm.pbf ]; then
+            echo "::warning title=OSM::Geofabrik nicht erreichbar, nehme den letzten Stand aus dem Cache"
+          else
+            exit 1
+          fi
           osmium tags-filter input/berlin.osm.pbf w/highway -o input/highways.osm.pbf --overwrite
 
       - name: Höhendaten z13, z14 und z15 (Mapterhorn)
