@@ -20,6 +20,8 @@ from pathlib import Path
 import pandas as pd
 
 LINK = "https://www.openstreetmap.org/way/{}"
+# Diese Klassen landen nicht in den Kacheln (siehe build_pmtiles.sh, -j)
+NOT_IN_TILES = {"service", "footway", "path", "steps", "bridleway", "corridor", "construction", "proposed"}
 
 
 def load(path: Path) -> pd.DataFrame:
@@ -37,11 +39,16 @@ def tag(df: pd.DataFrame, key: str) -> pd.Series:
     return df["tags_json"].map(lambda s: json.loads(s).get(key) if isinstance(s, str) else None)
 
 
-def build_report(runs: dict[str, pd.DataFrame], metric: str, max_len: float, min_grade: float, top: int) -> str:
+def build_report(runs: dict[str, pd.DataFrame], metric: str, max_len: float, min_grade: float, top: int,
+                 include_all: bool = False) -> str:
+    if not include_all:
+        runs = {k: v[~v["highway"].isin(NOT_IN_TILES)] for k, v in runs.items()}
     names = list(runs)
     ref_name = names[-1]
     ref = runs[ref_name]
-    out = [f"## Kurze Ways mit hoher Steigung (< {max_len:.0f} m, `{metric}` ≥ {min_grade:g} %)\n"]
+    scope = "alle Ways" if include_all else "nur Klassen, die in den Kacheln landen (ohne service, footway …)"
+    out = [f"## Kurze Ways mit hoher Steigung (< {max_len:.0f} m, `{metric}` ≥ {min_grade:g} %)\n",
+           f"Umfang: {scope}.\n"]
 
     out.append("| Run | kurze Ways | davon steil | Anteil |")
     out.append("|---|---|---|---|")
@@ -114,6 +121,7 @@ def main() -> None:
     p.add_argument("--max-len", type=float, default=60.0, help="Ways kürzer als dies gelten als kurz (Default 60 m)")
     p.add_argument("--min-grade", type=float, default=6.0, help="ab dieser Steigung in %% auffällig (Default 6)")
     p.add_argument("--top", type=int, default=15)
+    p.add_argument("--alle", action="store_true", help="auch Klassen, die nicht in die Kacheln kommen (service …)")
     p.add_argument("--markdown", type=Path, default=None)
     args = p.parse_args()
 
@@ -123,7 +131,7 @@ def main() -> None:
         if not path:
             raise SystemExit(f"--run erwartet NAME=PFAD, bekam {spec!r}")
         runs[name] = load(Path(path))
-    report = build_report(runs, args.metric, args.max_len, args.min_grade, args.top)
+    report = build_report(runs, args.metric, args.max_len, args.min_grade, args.top, include_all=args.alle)
     print(report)
     if args.markdown:
         args.markdown.parent.mkdir(parents=True, exist_ok=True)

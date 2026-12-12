@@ -36,6 +36,8 @@ DEFAULT_ANCHOR_RADIUS_M = 25.0
 DEFAULT_ANCHOR_MAX_WEIGHT = 20.0
 DEFAULT_ANCHOR_MIN_SUPPORT = 3.0
 DEFAULT_ANCHOR_GAIN = 2.0
+DEFAULT_APPROACH_MAX_LEN_M = 40.0
+DEFAULT_APPROACH_LAYER_MAX_LEN_M = 120.0
 
 
 @dataclass(frozen=True)
@@ -53,6 +55,10 @@ class WhParams:
     anchor_min_support: float = DEFAULT_ANCHOR_MIN_SUPPORT
     # Ankergewicht = gain × stützende Samples der Nachbarn (gedeckelt)
     anchor_gain: float = DEFAULT_ANCHOR_GAIN
+    # Kurze (bzw. aufgeständerte, layer > 0) Ways an Brücken/Tunneln werden wie
+    # das Bauwerk zwischen verlässlichen Knoten interpoliert (0 = aus).
+    approach_max_len_m: float = DEFAULT_APPROACH_MAX_LEN_M
+    approach_layer_max_len_m: float = DEFAULT_APPROACH_LAYER_MAX_LEN_M
 
 
 def uniform_resample(mx: np.ndarray, my: np.ndarray, spacing_m: float):

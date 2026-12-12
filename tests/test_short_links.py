@@ -7,6 +7,8 @@ Kurze Links: Netzkontext an Kreuzungen und Brückenpuffer nach Abstand.
     die Steigung muss erhalten bleiben.
 (c) Ein Way endet 5,6 m vor einer Brücke (nicht verbunden), dahinter ein Graben.
     Der Puffer nach Abstand soll den Abfall am Ende ausblenden.
+(d) Das Brückenende liegt in OSM 3 m zu früh, der Graben reicht in die 20-m-Zufahrt.
+    Die Zufahrt soll wie die Brücke zwischen verlässlichen Knoten interpoliert werden.
 """
 
 import csv
@@ -41,6 +43,8 @@ def results(tmp_path_factory):
         "default": run(tmp, dem, pbf, "default"),
         "no_anchor": run(tmp, dem, pbf, "no_anchor", "--wh-anchor-max-len-m", "0"),
         "no_buffer": run(tmp, dem, pbf, "no_buffer", "--wh-bridge-buffer-m", "0"),
+        "no_approach": run(tmp, dem, pbf, "no_approach", "--wh-approach-max-len-m", "0",
+                           "--wh-approach-layer-max-len-m", "0"),
     }
 
 
@@ -81,3 +85,13 @@ def test_buffer_by_distance_hides_drop_before_unconnected_bridge(results):
     assert with_buffer["is_bridge_adjacent"] == "1"
     assert f(without, "max_grade_wh_pct") > 0.6, "ohne Puffer sollte der Grabenrand durchschlagen"
     assert f(with_buffer, "max_grade_wh_pct") < 0.3
+
+
+def test_short_bridge_approach_is_interpolated(results):
+    ids, res = results
+    raw = f(res["no_approach"][ids["P"]], "gradient_wh_pct")
+    interp = res["default"][ids["P"]]
+    assert raw > 10.0, "ohne Sonderbehandlung sollte der Graben die Zufahrt verfälschen"
+    assert f(interp, "gradient_wh_pct") < 1.0
+    assert interp["is_anchored"] == "1" and interp["is_bridge_adjacent"] == "1"
+    assert f(res["default"][ids["bridge2"]], "gradient_wh_pct") < 1.0

@@ -32,6 +32,8 @@ PIT = dict(lon=13.4130, lat=52.4790 + 14.0 / M_PER_DEG_LAT, sigma_m=4.0, depth_m
 STEP = dict(lon=(13.4150, 13.4170), lat=(52.4848, 52.4851), height_m=4.0)
 # (c) Graben unter einer Brücke, deren Ende 5,6 m neben einem Straßenende liegt
 GAP = dict(lon=(13.4170, 13.4180), lat=(52.480004, 52.48060), depth_m=8.0)
+# (d) Brückenende in OSM 3 m zu früh: der Graben reicht in die 20-m-Zufahrt hinein
+GAP2 = dict(lon=(13.4135, 13.4145), lat=(52.48003, 52.48075), depth_m=8.0)
 
 
 def terrain(lon: np.ndarray, lat: np.ndarray, rng: np.random.Generator | None = None,
@@ -48,6 +50,8 @@ def terrain(lon: np.ndarray, lat: np.ndarray, rng: np.random.Generator | None = 
     h = h + np.where(in_step_lon, STEP["height_m"] * frac, 0.0)
     in_gap = (lon >= GAP["lon"][0]) & (lon <= GAP["lon"][1]) & (lat >= GAP["lat"][0]) & (lat <= GAP["lat"][1])
     h = h - np.where(in_gap, GAP["depth_m"], 0.0)
+    in_gap2 = (lon >= GAP2["lon"][0]) & (lon <= GAP2["lon"][1]) & (lat >= GAP2["lat"][0]) & (lat <= GAP2["lat"][1])
+    h = h - np.where(in_gap2, GAP2["depth_m"], 0.0)
     if rng is not None and noise_m > 0:
         h = h + rng.normal(0.0, noise_m, size=h.shape)
     return h
@@ -223,6 +227,17 @@ def make_pbf_links(path: Path) -> dict[str, int]:
     ways.append((122, [y, z], {"highway": "residential", "bridge": "yes", "name": "Brücke"}))
     ways.append((123, u, {"highway": "residential", "name": "U nach der Brücke"}))
 
+    # (d) E — Zufahrt P (20 m, Graben ab 3 m) — Brücke — F
+    lon = 13.4140
+    e = [node(*p) for p in line(lon, 52.4770, 52.4800)]
+    p1 = node(lon, 52.4800 + 20.0 / M_PER_DEG_LAT)
+    q = node(lon, 52.48080)
+    f = [q] + [node(*pt) for pt in line(lon, 52.48080, 52.4830)[1:]]
+    ways.append((131, e, {"highway": "primary", "name": "E"}))
+    ways.append((132, [e[-1], p1], {"highway": "primary", "name": "P Zufahrt"}))
+    ways.append((133, [p1, q], {"highway": "primary", "bridge": "yes", "name": "Brücke 2"}))
+    ways.append((134, f, {"highway": "primary", "name": "F"}))
+
     if path.exists():
         path.unlink()
     with osmium.SimpleWriter(str(path)) as w:
@@ -230,4 +245,4 @@ def make_pbf_links(path: Path) -> dict[str, int]:
             w.add_node(mutable.Node(id=i, location=(lo, la), version=1))
         for i, refs, tags in ways:
             w.add_way(mutable.Way(id=i, nodes=refs, tags=tags, version=1))
-    return {"L1": 102, "ramp": 112, "T": 121, "U": 123, "A": 101, "B": 103}
+    return {"L1": 102, "ramp": 112, "T": 121, "U": 123, "A": 101, "B": 103, "P": 132, "E": 131, "bridge2": 133}

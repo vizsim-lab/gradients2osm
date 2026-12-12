@@ -78,6 +78,8 @@ from profile_smoothing import (
     DEFAULT_ANCHOR_MAX_WEIGHT,
     DEFAULT_ANCHOR_MIN_SUPPORT,
     DEFAULT_ANCHOR_RADIUS_M,
+    DEFAULT_APPROACH_LAYER_MAX_LEN_M,
+    DEFAULT_APPROACH_MAX_LEN_M,
     WhParams,
     apply_anchors,
     support_count,
@@ -258,6 +260,16 @@ def is_dem_decoupled(tags) -> bool:
         or tags.get("tunnel") not in (None, "no")
         or tags.get("covered") not in (None, "no")
     )
+
+
+def parse_layer(value) -> int:
+    """OSM-layer als Ganzzahl; leer oder unlesbar = 0 (z. B. "1;2" → 1)."""
+    if not value:
+        return 0
+    try:
+        return int(float(str(value).split(";")[0].strip()))
+    except ValueError:
+        return 0
 
 
 def savgol_smooth(
@@ -552,6 +564,7 @@ class WayRecord:
     node_ids: np.ndarray  # (n,) int64
     decoupled: bool
     tags: dict | None
+    layer: int = 0
 
 
 class WayCounter(osmium.SimpleHandler):
@@ -604,6 +617,7 @@ class WayCollector(osmium.SimpleHandler):
                 node_ids=np.array([ref for _, _, ref in nodes], dtype=np.int64),
                 decoupled=is_dem_decoupled(w.tags),
                 tags={k: v for k, v in w.tags} if self.collect_tags else None,
+                layer=parse_layer(w.tags.get("layer")),
             )
         )
         self.progress.update(1)
@@ -844,6 +858,10 @@ def main() -> None:
                         help="Netzkontext: maximales Gewicht eines Ankers in Samples (Default 20)")
     parser.add_argument("--wh-anchor-min-support", type=float, default=DEFAULT_ANCHOR_MIN_SUPPORT,
                         help="Netzkontext: Mindestzahl stützender Samples der Nachbarn (Default 3)")
+    parser.add_argument("--wh-approach-max-len-m", type=float, default=DEFAULT_APPROACH_MAX_LEN_M,
+                        help="Brückenzufahrten kürzer als dies wie die Brücke interpolieren (Default 40, 0 = aus)")
+    parser.add_argument("--wh-approach-layer-max-len-m", type=float, default=DEFAULT_APPROACH_LAYER_MAX_LEN_M,
+                        help="dasselbe für Zufahrten mit layer > 0 (Default 120, 0 = aus)")
     parser.add_argument("--wh-anchor-gain", type=float, default=DEFAULT_ANCHOR_GAIN,
                         help="Netzkontext: Ankergewicht = gain × stützende Samples (Default 2)")
     args = parser.parse_args()
@@ -887,6 +905,8 @@ def main() -> None:
         anchor_max_weight=args.wh_anchor_max_weight,
         anchor_min_support=args.wh_anchor_min_support,
         anchor_gain=args.wh_anchor_gain,
+        approach_max_len_m=args.wh_approach_max_len_m,
+        approach_layer_max_len_m=args.wh_approach_layer_max_len_m,
     )
     to_metric = Transformer.from_crs("EPSG:4326", args.target_crs, always_xy=True)
     to_dem = Transformer.from_crs(args.target_crs, dem.crs, always_xy=True)
@@ -941,6 +961,7 @@ def main() -> None:
     node_sum_r: dict[int, float] = defaultdict(float)
     node_sum_rh: dict[int, float] = defaultdict(float)
     deferred: list[WayRecord] = []
+    approaches: list[tuple[WayRecord, dict]] = []
     short_ways: list[tuple[WayRecord, dict, bool]] = []
     anchor_on = wh_params.anchor_max_len_m > 0
 
@@ -984,12 +1005,24 @@ def main() -> None:
                     wh_mask_first_m=mask_first,
                     wh_mask_last_m=mask_last,
                 )
+                is_adjacent = drop_first or drop_last or mask_first > 0 or mask_last > 0
+                length = stats["length_m"]
+                if is_adjacent and (
+                    length < wh_params.approach_max_len_m
+                    or (rec.layer > 0 and length < wh_params.approach_layer_max_len_m)
+                ):
+                    # Kurze bzw. aufgeständerte Zufahrt einer Brücke/eines Tunnels:
+                    # eigenes Profil ist vom Bauwerk verfälscht → wie das Bauwerk
+                    # zwischen verlässlichen Knoten interpolieren.
+                    stats["wh_raw"] = None
+                    approaches.append((rec, stats))
+                    progress.update(1)
+                    continue
                 for i, (h, r, _s) in stats["node_elev"].items():
                     n = int(rec.node_ids[i])
                     node_sum_r[n] += r
                     node_sum_rh[n] += r * h
-                is_adjacent = drop_first or drop_last or mask_first > 0 or mask_last > 0
-                if anchor_on and stats["wh_raw"] is not None and stats["length_m"] < wh_params.anchor_max_len_m:
+                if anchor_on and stats["wh_raw"] is not None and length < wh_params.anchor_max_len_m:
                     short_ways.append((rec, stats, is_adjacent))
                 else:
                     stats["wh_raw"] = None
@@ -1024,22 +1057,34 @@ def main() -> None:
             log.info("Netzkontext: %d von %d kurzen Ways an Nachbarhöhen verankert.",
                      n_anchored, len(short_ways))
 
-        # Brücken/Tunnel: Knotenhöhen interpolieren, dann Kennzahlen ableiten.
-        if deferred:
+        # Brücken/Tunnel und ihre kurzen Zufahrten: Knotenhöhen zwischen
+        # verlässlichen Knoten interpolieren, dann Kennzahlen ableiten.
+        if deferred or approaches:
             vertex_set = set(decoupled_endnodes)
+            for rec, _ in approaches:
+                vertex_set.update((int(rec.node_ids[0]), int(rec.node_ids[-1])))
             edges = []
-            for rec in deferred:
+            for rec in [*deferred, *(r for r, _ in approaches)]:
                 mx, my = to_metric.transform(rec.coords[:, 0], rec.coords[:, 1])
                 cum = np.concatenate(([0.0], np.cumsum(np.hypot(np.diff(mx), np.diff(my)))))
                 edges.extend(split_edges(rec.node_ids, cum, vertex_set))
-            known = {n: node_sum_rh[n] / node_sum_r[n] for n in decoupled_endnodes if node_sum_r.get(n, 0) > 0}
+            known = {n: node_sum_rh[n] / node_sum_r[n] for n in vertex_set if node_sum_r.get(n, 0) > 0}
             elev = harmonic_interpolation(edges, known)
             n_ok = 0
             for rec in deferred:
                 stats = decoupled_stats(rec, to_metric, elev, vertex_set, args.min_length_m)
                 n_ok += stats["wh"] is not None
                 emit(rec, stats, False)
-            log.info("Brücken/Tunnel/überdeckt: %d Ways, %d davon interpoliert.", len(deferred), n_ok)
+            n_app = 0
+            for rec, stats in approaches:
+                interp = decoupled_stats(rec, to_metric, elev, vertex_set, args.min_length_m)
+                if interp["wh"] is not None:
+                    stats["wh"] = interp["wh"]
+                    stats["anchored"] = True
+                    n_app += 1
+                emit(rec, stats, True)
+            log.info("Brücken/Tunnel/überdeckt: %d Ways, %d davon interpoliert; Zufahrten: %d von %d interpoliert.",
+                     len(deferred), n_ok, n_app, len(approaches))
 
     if pq_writer is not None:
         pq_writer.close()

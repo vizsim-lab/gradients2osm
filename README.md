@@ -48,7 +48,7 @@ Das Tool schreibt immer eine CSV mit den Höhenmetriken und kann zusätzlich Geo
 | `max_grade_wh_pct` | Steilste mittlere Steigung über `--wh-max-window-m` Meter (Default 50). |
 | `elevation_gain_wh_m` / `elevation_loss_wh_m` | Auf-/Abstieg auf dem geglätteten Profil mit Hysterese (`--gain-hysteresis-m`). |
 | `noise_rms_m` | Streuung des Roh-Profils um die Glättung – Hinweis auf DEM-Rauschen oder Fehllage der Geometrie. |
-| `is_anchored` | `1`, wenn ein kurzer Way an den Höhen seiner Nachbarn verankert wurde (siehe Netzkontext). |
+| `is_anchored` | `1`, wenn ein kurzer Way an den Höhen seiner Nachbarn verankert oder als Brückenzufahrt interpoliert wurde (siehe Netzkontext). |
 
 ### Welche Spalte für was?
 
@@ -116,6 +116,8 @@ Allein die Rundung erzeugt auf z13 bei 10 m Abstand rund 1 % Steigungsrauschen, 
 | `--wh-anchor-radius-m` | `25` | Netzkontext: Radius um Kreuzungen für die Höhenschätzung. |
 | `--wh-anchor-gain` / `--wh-anchor-max-weight` | `2` / `20` | Netzkontext: Ankergewicht = gain × stützende Samples, gedeckelt. |
 | `--wh-anchor-min-support` | `3` | Netzkontext: Mindestzahl stützender Samples der Nachbarn. |
+| `--wh-approach-max-len-m` | `40` | Kürzere Ways an Brücken/Tunneln wie das Bauwerk interpolieren (`0` = aus). |
+| `--wh-approach-layer-max-len-m` | `120` | Dasselbe für Zufahrten mit `layer` > 0. |
 
 ## Methodik
 
@@ -146,6 +148,8 @@ Bei kurzen Ways hat jeder Höhenfehler einen großen Hebel: 30 cm auf 15 m sind 
 Deshalb sammelt der Hauptdurchlauf für jede Kreuzung (Knoten mit ≥ 2 Ways) eine Höhenschätzung aus allen anliegenden Ways, gewichtet mit der Zahl gültiger Samples im Umkreis von `--wh-anchor-radius-m`. Ways kürzer als `--wh-anchor-max-len-m` werden danach neu geglättet, mit den Höhen der *anderen* Ways an ihren Kreuzungen als zusätzliche Beobachtungen. Echte Rampen bleiben erhalten, weil die Nachbarn den Höhenunterschied mittragen; lokale Ausreißer im eigenen Profil verlieren an Gewicht. Im synthetischen Test (20-m-Link über einer 1,5-m-Senke zwischen ebenen Nachbarn) sinkt die Scheinsteigung von 4,5 % auf 1,4 %, eine echte 4-m-Rampe über 56 m (wahr 7,2 %) liegt bei 7,4 % statt 8,8 %.
 
 Der Brückenpuffer greift außerdem nach Abstand: Endet ein Way 6 m vor einem Brückenende, ohne daran zu hängen, werden seine letzten 15 − 6 = 9 m ignoriert.
+
+Kurze Zufahrten (unter `--wh-approach-max-len-m`, mit `layer` > 0 unter `--wh-approach-layer-max-len-m`), die an einer Brücke oder einem Tunnel enden, behandelt die Pipeline wie das Bauwerk selbst: Ihre Knoten werden zusammen mit der Brücke zwischen verlässlichen Kreuzungen interpoliert. Das fängt den häufigsten Fall im Berliner Benchmark ab, nämlich Brückenenden, die in OSM ein paar Meter neben dem Widerlager liegen.
 
 ### Brücken, Tunnel, überdeckte Strecken
 

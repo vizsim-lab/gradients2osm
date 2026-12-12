@@ -1,6 +1,6 @@
 name: Benchmark Berlin
 
-# Rechnet Berlin mit mehreren Varianten (mit/ohne Netzkontext, z14/z15, optional
+# Rechnet Berlin mit mehreren Varianten (mit/ohne Netzkontext und Zufahrten, z14/z15, optional
 # Sonny-DTM), vergleicht die Metriken und listet kurze, steile Ways. Der Bericht
 # steht in der Job-Summary und – bei Pull Requests – als Kommentar am PR.
 # Start: manuell oder per Label "benchmark" an einem Pull Request (läuft dann
@@ -65,9 +65,10 @@ jobs:
             uv run python way_gradients.py --pbf input/highways.osm.pbf --target-crs EPSG:25833 \
               --out "output/$name.csv" --out-parquet "output/$name.parquet" "$@"
           }
-          variant z14_ohne_anker --dem mapterhorn:input/dem14 --dem-zoom 14 --wh-anchor-max-len-m 0
-          variant z14            --dem mapterhorn:input/dem14 --dem-zoom 14
-          variant z15            --dem mapterhorn:input/dem15 --dem-zoom 15
+          variant z14_ohne_netz --dem mapterhorn:input/dem14 --dem-zoom 14 \
+            --wh-anchor-max-len-m 0 --wh-approach-max-len-m 0 --wh-approach-layer-max-len-m 0
+          variant z14           --dem mapterhorn:input/dem14 --dem-zoom 14
+          variant z15           --dem mapterhorn:input/dem15 --dem-zoom 15
           echo "::notice title=Varianten::3 Läufe über $(($(wc -l < output/z14.csv) - 1)) Ways in ${SECONDS} s"
 
       - name: Sonny-DTM (optional)
@@ -82,11 +83,11 @@ jobs:
       - name: Bericht
         run: |
           RUNS=()
-          for name in z14_ohne_anker z14 z15 sonny; do
+          for name in z14_ohne_netz z14 z15 sonny; do
             if [ -f "output/$name.parquet" ]; then RUNS+=(--run "$name=output/$name.parquet"); fi
           done
           uv run python compare_variants.py "${RUNS[@]}" --markdown output/vergleich.md
-          uv run python find_outliers.py --run z14_ohne_anker=output/z14_ohne_anker.parquet \
+          uv run python find_outliers.py --run z14_ohne_netz=output/z14_ohne_netz.parquet \
             --run z14=output/z14.parquet --markdown output/ausreisser.md
           {
             cat output/vergleich.md
