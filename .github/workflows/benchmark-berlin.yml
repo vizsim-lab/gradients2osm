@@ -57,7 +57,7 @@ jobs:
               pmtiles extract "${DEM_BASE}${a}" "input/dem$z/${a}" --bbox="$BBOX" --minzoom="$z" --maxzoom="$z"
             done
           done
-          du -sh input/dem14 input/dem15
+          echo "::notice title=Höhendaten::z14 $(du -sh input/dem14 | cut -f1), z15 $(du -sh input/dem15 | cut -f1) nach ${SECONDS} s"
 
       - name: Varianten rechnen
         run: |
@@ -70,6 +70,7 @@ jobs:
           variant z14_c50  --dem mapterhorn:input/dem14 --dem-zoom 14 --wh-cutoff-m 50
           variant z14_c120 --dem mapterhorn:input/dem14 --dem-zoom 14 --wh-cutoff-m 120
           variant z15_c80  --dem mapterhorn:input/dem15 --dem-zoom 15 --wh-cutoff-m 80
+          echo "::notice title=Varianten::4 Läufe über $(($(wc -l < output/z14_c80.csv) - 1)) Ways in ${SECONDS} s"
 
       - name: Sonny-DTM (optional)
         if: ${{ vars.SONNY_DTM_URL != '' }}

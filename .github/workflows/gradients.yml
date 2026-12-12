@@ -103,7 +103,7 @@ jobs:
               echo "::warning::${a} nicht verfügbar – Ways dort bleiben ohne Höhenwert"
             fi
           done
-          du -sh input/dem
+          echo "::notice title=Höhendaten ${{ matrix.region }}::$(du -sh input/dem | cut -f1) nach ${SECONDS} s"
 
       - name: Steigungen berechnen
         run: |
