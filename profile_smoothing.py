@@ -28,9 +28,17 @@ from scipy.linalg import solveh_banded
 
 DEFAULT_WH_SPACING_M = 5.0
 DEFAULT_WH_CUTOFF_M = 80.0
-DEFAULT_WH_BRIDGE_BUFFER_M = 10.0
+DEFAULT_WH_BRIDGE_BUFFER_M = 15.0
 DEFAULT_WH_MAX_WINDOW_M = 50.0
 DEFAULT_GAIN_HYSTERESIS_M = 0.5
+DEFAULT_ANCHOR_MAX_LEN_M = 80.0
+DEFAULT_ANCHOR_RADIUS_M = 25.0
+DEFAULT_ANCHOR_MAX_WEIGHT = 20.0
+DEFAULT_ANCHOR_MIN_SUPPORT = 3.0
+DEFAULT_ANCHOR_GAIN = 2.0
+DEFAULT_APPROACH_MAX_LEN_M = 40.0
+DEFAULT_APPROACH_LAYER_MAX_LEN_M = 120.0
+DEFAULT_STRUCTURE_MAX_GRADE = 0.10
 
 
 @dataclass(frozen=True)
@@ -40,6 +48,20 @@ class WhParams:
     bridge_buffer_m: float = DEFAULT_WH_BRIDGE_BUFFER_M
     max_window_m: float = DEFAULT_WH_MAX_WINDOW_M
     gain_hysteresis_m: float = DEFAULT_GAIN_HYSTERESIS_M
+    # Netzkontext: Ways kürzer als anchor_max_len_m übernehmen an Kreuzungen
+    # die Höhe der Nachbar-Ways (0 = aus).
+    anchor_max_len_m: float = DEFAULT_ANCHOR_MAX_LEN_M
+    anchor_radius_m: float = DEFAULT_ANCHOR_RADIUS_M
+    anchor_max_weight: float = DEFAULT_ANCHOR_MAX_WEIGHT
+    anchor_min_support: float = DEFAULT_ANCHOR_MIN_SUPPORT
+    # Ankergewicht = gain × stützende Samples der Nachbarn (gedeckelt)
+    anchor_gain: float = DEFAULT_ANCHOR_GAIN
+    # Kurze (bzw. aufgeständerte, layer > 0) Ways an Brücken/Tunneln werden wie
+    # das Bauwerk zwischen verlässlichen Knoten interpoliert (0 = aus).
+    approach_max_len_m: float = DEFAULT_APPROACH_MAX_LEN_M
+    approach_layer_max_len_m: float = DEFAULT_APPROACH_LAYER_MAX_LEN_M
+    # Interpolierte Bauwerke/Zufahrten steiler als dies gelten als unplausibel
+    structure_max_grade: float = DEFAULT_STRUCTURE_MAX_GRADE
 
 
 def uniform_resample(mx: np.ndarray, my: np.ndarray, spacing_m: float):
@@ -159,3 +181,28 @@ def wh_profile_metrics(
         "elevation_loss_wh_m": loss,
         "noise_rms_m": float(np.sqrt(np.mean(resid ** 2))) if resid.size else float("nan"),
     }
+
+
+def support_count(s_u: np.ndarray, w_u: np.ndarray, s_node: float, radius_m: float) -> float:
+    """Wie viele gültige Samples liegen innerhalb radius_m um die Knotenposition?"""
+    return float(np.count_nonzero((w_u > 0) & (np.abs(s_u - s_node) <= radius_m)))
+
+
+def apply_anchors(
+    heights: np.ndarray,
+    weights: np.ndarray,
+    s_u: np.ndarray,
+    anchors: list[tuple[float, float, float]],
+) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Fügt Pseudo-Beobachtungen (Position s, Höhe h, Gewicht W) am jeweils
+    nächsten Sample hinzu. Das entspricht einer zusätzlichen Messung an dieser
+    Stelle: y' = (w·y + W·h) / (w + W), w' = w + W.
+    """
+    y = np.where(np.isfinite(heights) & (weights > 0), heights, 0.0).astype(float)
+    w = np.where(np.isfinite(heights), weights, 0.0).astype(float)
+    for s_n, h_a, w_a in anchors:
+        i = int(np.argmin(np.abs(s_u - s_n)))
+        y[i] = (w[i] * y[i] + w_a * h_a) / (w[i] + w_a)
+        w[i] = w[i] + w_a
+    return y, w

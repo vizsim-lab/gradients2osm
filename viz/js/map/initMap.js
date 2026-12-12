@@ -78,6 +78,12 @@ function resolveAttribution(value) {
 
 const GRADIENT_REGIONS = regionsFromQuery() ?? (await regionsFromManifest()) ?? DEFAULT_GRADIENT_REGIONS;
 
+// Neue Tilesets (per Manifest oder ?pmtiles=) enthalten die robuste Metrik –
+// dann färbt die Karte standardmäßig danach. Die alten v02-Kacheln haben sie nicht.
+export const PREFERRED_GRADIENT_METRIC = GRADIENT_REGIONS === DEFAULT_GRADIENT_REGIONS
+  ? 'gradient_smooth_pct'
+  : 'gradient_wh_pct';
+
 // Linienfarbe für Ways ohne Wert in der gewählten Metrik (zu kurz, keine
 // Höhendaten, alte Kacheln ohne die Spalte) – bewusst nicht die 0-%-Farbe.
 const MISSING_VALUE_COLOR = '#c9ced6';

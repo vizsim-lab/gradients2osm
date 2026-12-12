@@ -34,7 +34,7 @@ export const GRADIENT_FILTER_STEP = 0.5;
 export const BASEMAPS = ['positron', 'osm', 'satellite'];
 const DEFAULT_BASEMAP = 'positron';
 
-export function createAppState() {
+export function createAppState({ gradientMetric } = {}) {
   let state = {
     pinnedSegments: [],
     // Monotonic counter bumped automatically whenever pinnedSegments changes.
@@ -55,7 +55,9 @@ export function createAppState() {
     profileLoading: false,
     profileError: null,
     hoverSampleIndex: null,
-    gradientMetric: DEFAULT_GRADIENT_METRIC,
+    gradientMetric: GRADIENT_METRICS.some((m) => m.id === gradientMetric)
+      ? gradientMetric
+      : DEFAULT_GRADIENT_METRIC,
     gradientFilterMin: GRADIENT_FILTER_MIN,
     gradientFilterMax: GRADIENT_FILTER_MAX,
     basemap: DEFAULT_BASEMAP,

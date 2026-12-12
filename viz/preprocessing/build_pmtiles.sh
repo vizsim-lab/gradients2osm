@@ -77,7 +77,7 @@ uv run --project "$REPO_ROOT" manby \
   -T elevation_gain_wh_m:float -T elevation_loss_wh_m:float -T noise_rms_m:float \
   -T osm_id:string \
   -T n_samples:int \
-  -T is_implausible_grad:bool -T is_bridge_or_tunnel:bool -T is_bridge_adjacent:bool \
+  -T is_implausible_grad:bool -T is_bridge_or_tunnel:bool -T is_bridge_adjacent:bool -T is_anchored:bool \
   -j '{"ways":["all",["!in","highway","service","footway","path","steps","bridleway","corridor","construction","proposed"],["any",[">=","$zoom",13],["all",[">=","$zoom",11],["in","highway","motorway","trunk","primary","secondary","tertiary","residential","unclassified","living_street","pedestrian","cycleway"]],["all",[">=","$zoom",8],["in","highway","motorway","trunk","primary","secondary","tertiary"]],["in","highway","motorway","trunk","primary"]]]}' \
   "$INPUT"
 

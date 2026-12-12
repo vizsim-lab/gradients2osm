@@ -22,12 +22,36 @@ TRENCH_DEPTH = 10.0
 M_PER_DEG_LON = 111_320.0 * math.cos(math.radians(LAT0))
 
 
+M_PER_DEG_LAT = 111_320.0
+
+# Szenarien für kurze Links (nur östlich von 13.411 und südlich von 52.489,
+# damit die übrigen Tests unberührt bleiben):
+# (a) Senke unter einem kurzen Link zwischen zwei langen, ebenen Ways
+PIT = dict(lon=13.4130, lat=52.4790 + 14.0 / M_PER_DEG_LAT, sigma_m=4.0, depth_m=1.5)
+# (b) echte Stufe von 4 m, über die ein kurzer Rampen-Link führt
+STEP = dict(lon=(13.4150, 13.4170), lat=(52.4848, 52.4851), height_m=4.0)
+# (c) Graben unter einer Brücke, deren Ende 5,6 m neben einem Straßenende liegt
+GAP = dict(lon=(13.4170, 13.4180), lat=(52.480004, 52.48060), depth_m=8.0)
+# (d) Brückenende in OSM 3 m zu früh: der Graben reicht in die 20-m-Zufahrt hinein
+GAP2 = dict(lon=(13.4135, 13.4145), lat=(52.48003, 52.48075), depth_m=8.0)
+
+
 def terrain(lon: np.ndarray, lat: np.ndarray, rng: np.random.Generator | None = None,
             noise_m: float = 0.05) -> np.ndarray:
     east_m = (lon - LON0) * M_PER_DEG_LON
     h = 40.0 + EAST_GRADE * east_m
     in_trench = (lon > TRENCH_LON[0]) & (lon < TRENCH_LON[1])
     h = h - np.where(in_trench, TRENCH_DEPTH, 0.0)
+    dx = (lon - PIT["lon"]) * M_PER_DEG_LON
+    dy = (lat - PIT["lat"]) * M_PER_DEG_LAT
+    h = h - PIT["depth_m"] * np.exp(-(dx ** 2 + dy ** 2) / (2 * PIT["sigma_m"] ** 2))
+    in_step_lon = (lon >= STEP["lon"][0]) & (lon <= STEP["lon"][1])
+    frac = np.clip((lat - STEP["lat"][0]) / (STEP["lat"][1] - STEP["lat"][0]), 0.0, 1.0)
+    h = h + np.where(in_step_lon, STEP["height_m"] * frac, 0.0)
+    in_gap = (lon >= GAP["lon"][0]) & (lon <= GAP["lon"][1]) & (lat >= GAP["lat"][0]) & (lat <= GAP["lat"][1])
+    h = h - np.where(in_gap, GAP["depth_m"], 0.0)
+    in_gap2 = (lon >= GAP2["lon"][0]) & (lon <= GAP2["lon"][1]) & (lat >= GAP2["lat"][0]) & (lat <= GAP2["lat"][1])
+    h = h - np.where(in_gap2, GAP2["depth_m"], 0.0)
     if rng is not None and noise_m > 0:
         h = h + rng.normal(0.0, noise_m, size=h.shape)
     return h
@@ -153,3 +177,72 @@ def make_pbf(path: Path) -> dict[str, int]:
         for i, refs, tags in ways:
             w.add_way(mutable.Way(id=i, nodes=refs, tags=tags, version=1))
     return {"sparse": 1, "bridge": 2, "dense": 3, "flat": 4, "short": 5}
+
+
+def make_pbf_links(path: Path) -> dict[str, int]:
+    """PBF für die Kurz-Link-Szenarien (a), (b), (c); gibt Way-IDs nach Rolle zurück."""
+    import osmium
+    from osmium.osm import mutable
+
+    nodes: list[tuple[int, float, float]] = []
+    ways: list[tuple[int, list[int], dict]] = []
+    nid = [5000]
+
+    def node(lon, lat):
+        nid[0] += 1
+        nodes.append((nid[0], lon, lat))
+        return nid[0]
+
+    def line(lon, lat0, lat1, step_m=10.0):
+        n = max(2, int(abs(lat1 - lat0) * M_PER_DEG_LAT / step_m) + 1)
+        return [(lon, float(la)) for la in np.linspace(lat0, lat1, n)]
+
+    # (a) A — kurzer Link L1 (20 m, über der Senke) — B, alles Nord-Süd und eben
+    lon = PIT["lon"]
+    n1_lat = 52.4790
+    n2_lat = n1_lat + 20.0 / M_PER_DEG_LAT
+    a = [node(*c) for c in line(lon, 52.4760, n1_lat)]
+    n2 = node(lon, n2_lat)
+    b = [n2] + [node(*c) for c in line(lon, n2_lat, 52.4820)[1:]]
+    ways.append((101, a, {"highway": "residential", "name": "A"}))
+    ways.append((102, [a[-1], n2], {"highway": "residential", "name": "L1 kurz über Senke"}))
+    ways.append((103, b, {"highway": "residential", "name": "B"}))
+
+    # (b) C (unten) — Rampe R (55 m über die 4-m-Stufe) — D (oben)
+    lon = 13.4160
+    c = [node(*p) for p in line(lon, 52.4800, 52.4847)]
+    d_first = node(lon, 52.4852)
+    d = [d_first] + [node(*p) for p in line(lon, 52.4852, 52.4880)[1:]]
+    ways.append((111, c, {"highway": "residential", "name": "C unten"}))
+    ways.append((112, [c[-1], d_first], {"highway": "residential", "name": "R Rampe"}))
+    ways.append((113, d, {"highway": "residential", "name": "D oben"}))
+
+    # (c) T endet 5,6 m vor dem Brückenanfang (nicht verbunden), Brücke über den Graben, dann U
+    lon = 13.4175
+    t = [node(*p) for p in line(lon, 52.4770, 52.4800)]
+    y = node(lon, 52.48005)
+    z = node(lon, 52.48070)
+    u = [z] + [node(*p) for p in line(lon, 52.48070, 52.4830)[1:]]
+    ways.append((121, t, {"highway": "residential", "name": "T vor der Brücke"}))
+    ways.append((122, [y, z], {"highway": "residential", "bridge": "yes", "name": "Brücke"}))
+    ways.append((123, u, {"highway": "residential", "name": "U nach der Brücke"}))
+
+    # (d) E — Zufahrt P (20 m, Graben ab 3 m) — Brücke — F
+    lon = 13.4140
+    e = [node(*p) for p in line(lon, 52.4770, 52.4800)]
+    p1 = node(lon, 52.4800 + 20.0 / M_PER_DEG_LAT)
+    q = node(lon, 52.48080)
+    f = [q] + [node(*pt) for pt in line(lon, 52.48080, 52.4830)[1:]]
+    ways.append((131, e, {"highway": "primary", "name": "E"}))
+    ways.append((132, [e[-1], p1], {"highway": "primary", "name": "P Zufahrt"}))
+    ways.append((133, [p1, q], {"highway": "primary", "bridge": "yes", "name": "Brücke 2"}))
+    ways.append((134, f, {"highway": "primary", "name": "F"}))
+
+    if path.exists():
+        path.unlink()
+    with osmium.SimpleWriter(str(path)) as w:
+        for i, lo, la in sorted(nodes):
+            w.add_node(mutable.Node(id=i, location=(lo, la), version=1))
+        for i, refs, tags in ways:
+            w.add_way(mutable.Way(id=i, nodes=refs, tags=tags, version=1))
+    return {"L1": 102, "ramp": 112, "T": 121, "U": 123, "A": 101, "B": 103, "P": 132, "E": 131, "bridge2": 133}
