@@ -1,78 +1,81 @@
 """
-Berechnet pro OSM-Way drei Steigungs-Metriken sowie Elevation Gain/Loss
-aus einem GeoTIFF-Höhenmodell.
+Berechnet pro OSM-Way Steigungs-Metriken sowie Elevation Gain/Loss aus einem
+Höhenmodell: GeoTIFF (z. B. Sonny DTM) oder Mapterhorn-Terrarium-PMTiles.
 
-Drei Gradient-Spalten:
+Klassische Gradient-Spalten (vergleichbar mit früheren Runs):
 - gradient_abs_avg_pct: längengewichtetes Mittel über |dh|/dl pro Segment.
-  Empfindlich auf DEM-Noise (Rauschboden typ. 1-5% bei 20m-DEM).
-- gradient_smooth_pct: gleiche Methode, aber auf Savitzky-Golay-geglättetem
-  Höhenprofil (window=5, polyorder=2). Reduziert DEM-Wackler, bewahrt
-  echte Welligkeit. Empfohlene Default-Metrik für Auswertungen.
+- gradient_smooth_pct: gleiche Methode auf Savitzky-Golay-geglättetem Profil
+  (Fenster in Samples auf den OSM-Knoten).
 - gradient_endpoint_pct: |h_letzter_valid - h_erster_valid| / länge.
-  Maximal rausch-robust, ignoriert aber Welligkeit auf der Strecke.
 
-Steigungs-Klassen-Anteile (signed, längengewichteter Anteil pro disjunkte
-Klasse, in %, getrennt nach fwd/bwd-Richtung):
-- slope_1_{fwd,bwd}_pct: 2-4% Steigung
-- slope_2_{fwd,bwd}_pct: 4-6% Steigung
-- slope_3_{fwd,bwd}_pct: 6-10% Steigung
-- slope_4_{fwd,bwd}_pct: 10%+ Steigung
-Die Bins sind disjunkt, jedes Segment landet in genau einem (oder keinem,
-wenn unter 2%). Werden auf dem geglätteten Profil berechnet, damit DEM-Noise
-nicht in die unteren Bins läuft.
+Whittaker-Variante (neu, siehe profile_smoothing.py):
+- Profil gleichmäßig alle --wh-spacing-m Meter abgetastet, Glättungslänge in
+  Metern (--wh-cutoff-m), Lücken/Brückenanschlüsse mit Gewicht 0.
+- gradient_wh_pct, grade_wh_net_pct (mit Vorzeichen in Way-Richtung),
+  max_grade_wh_pct (steilste --wh-max-window-m Meter), elevation_gain/loss_wh_m
+  (mit Hysterese), noise_rms_m (Streuung des Rohprofils um die Glättung).
+- Brücken/Tunnel/überdeckte Ways bekommen interpolierte Werte zwischen den
+  Anschluss-Ways statt 0 (siehe bridges.py).
 
-Methodik:
-- Stützpunkte werden bei langen Segmenten auf eine konfigurierbare Distanz
-  resampelt (Default 25 m).
-- Höhen werden aus dem GeoTIFF (z.B. Sonny LiDAR DTM) abgefragt.
-- Elevation Gain = Summe positiver dh, Loss = Summe negativer dh (als positiv,
-  immer auf dem Roh-Profil).
-- Gates: Ways unter --min-length-m bekommen alle Gradient-Spalten als leer.
-  Ways mit gradient_smooth_pct > --steep-flag-threshold werden in
-  is_implausible_grad markiert (Werte bleiben erhalten, kein Capping).
-- Brücken und Tunnel werden geflaggt und mit Steigung/Gain/Loss = 0 belegt.
-- Streaming-Verarbeitung in die CSV — kein Sammeln im RAM.
-- Optionaler FlatGeobuf-Output mit Geometrie + OSM-Tags + Höhenmetriken.
-  Direkt von Tippecanoe lesbar (Tile-Pipeline) und in QGIS verwendbar
-  (Index wird beim ersten Öffnen aufgebaut).
-  Achtung: FGB wird am Ende in einem Rutsch geschrieben, dafür müssen
-  die Way-Datensätze im Speicher gehalten werden. Für Saarland-Größenordnung
-  unproblematisch.
+Steigungs-Klassen-Anteile (slope_1..4_{fwd,bwd}_pct) werden wie bisher auf
+dem Savitzky-Golay-Profil berechnet.
 
-Empfohlener Vorverarbeitungsschritt für große PBFs (Deutschland o.ä.):
-    osmium tags-filter germany-latest.osm.pbf w/highway \\
-        -o germany-highways.osm.pbf
+Ablauf: Pass 1 zählt Ways und sammelt Endknoten entkoppelter Ways, Pass 2
+sammelt die Geometrien, danach werden die Ways räumlich sortiert berechnet
+(wichtig für den Kachel-Cache der PMTiles-Höhenquelle) und am Ende die
+Brücken/Tunnel interpoliert. Ausgabe: CSV, optional GeoParquet (streamend)
+und FlatGeobuf (im Speicher gesammelt).
 
-Voraussetzungen:
-    uv init --bare
-    uv add numpy osmium rasterio pyproj tqdm
-    # Nur für --out-fgb zusätzlich:
-    uv add geopandas shapely pyogrio
+Aufruf (Mapterhorn, z14):
+    uv run python way_gradients.py \
+        --pbf input/berlin-highways.osm.pbf \
+        --dem mapterhorn --dem-zoom 14 \
+        --out output/berlin_gradients.csv \
+        --out-parquet output/berlin_gradients.parquet
 
-Aufruf:
+Aufruf (GeoTIFF wie bisher):
     uv run python way_gradients.py \
         --pbf input/saarland-260122-highways.osm.pbf \
-        --dem "input/DTM Germany 50m v3b by Sonny.tif" \
-        --out output/saarland_gradients.csv \
-        --out-fgb output/saarland_gradients.fgb \
-        --resample-m 25 \
-        --target-crs EPSG:25832
+        --dem "input/DTM Germany 20m v3b by Sonny.tif" \
+        --out output/saarland_gradients.csv
 """
 
 from __future__ import annotations
 
 import argparse
 import csv
+import json
 import logging
 import math
+from collections import defaultdict
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 import osmium
-import rasterio
-from rasterio.windows import Window
+import pyarrow as pa
 from pyproj import Transformer
 from tqdm import tqdm
+
+from bridges import harmonic_interpolation, split_edges
+from dem_sources import (
+    DEFAULT_DEM_ZOOM,
+    DEFAULT_TILE_CACHE,
+    GeoTiffDem,
+    MapterhornDem,
+    open_dem,
+    sample_heights,  # noqa: F401  (Re-Export für bestehende Skripte)
+)
+from profile_smoothing import (
+    DEFAULT_GAIN_HYSTERESIS_M,
+    DEFAULT_WH_BRIDGE_BUFFER_M,
+    DEFAULT_WH_CUTOFF_M,
+    DEFAULT_WH_MAX_WINDOW_M,
+    DEFAULT_WH_SPACING_M,
+    WhParams,
+    uniform_resample,
+    wh_profile_metrics,
+)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger(__name__)
@@ -97,15 +100,11 @@ DEFAULT_MIN_LENGTH_M = 15.0
 DEFAULT_SMOOTH_WINDOW = 5
 DEFAULT_SMOOTH_POLYORDER = 2
 DEFAULT_STEEP_FLAG_PCT = 30.0
-DEFAULT_SAMPLE_METHOD = "bilinear"  # "bilinear" oder "nearest"
+DEFAULT_SAMPLE_METHOD = "bilinear"  # "bilinear" oder "nearest" (nur GeoTIFF)
 
 # Längengewichteter Anteil des Ways pro Steigungs-Klasse, getrennt nach
-# Vorwärts- (bergauf) und Rückwärtsrichtung (= bergab vorwärts). Bin-Grenzen
-# orientieren sich am LADOT/RSG-Schema, sind hier aber als **disjunkte** Bins
-# definiert: jedes Segment landet in genau einem Bin (oder gar keinem wenn
-# unter 2%). Damit summieren sich die Bin-Anteile + flacher Anteil zu 100%
-# je Richtung, und es gibt keine Doppelzählung. Berechnet auf dem geglätteten
-# Profil, damit DEM-Rauschen nicht systematisch in die unteren Bins läuft.
+# Vorwärts- (bergauf) und Rückwärtsrichtung (= bergab vorwärts). Disjunkte
+# Bins nach LADOT/RSG-Schema, berechnet auf dem Savitzky-Golay-Profil.
 LADOT_SLOPE_BINS = (
     ("slope_1", 0.02, 0.04),  # 2-4%
     ("slope_2", 0.04, 0.06),  # 4-6%
@@ -117,6 +116,16 @@ _LADOT_FIELDS = tuple(
     f"{name}_{direction}_pct"
     for name, _lo, _hi in LADOT_SLOPE_BINS
     for direction in ("fwd", "bwd")
+)
+
+# Neue Spalten der Whittaker-Variante (Prozent bzw. Meter).
+WH_FIELDS = (
+    "gradient_wh_pct",
+    "grade_wh_net_pct",
+    "max_grade_wh_pct",
+    "elevation_gain_wh_m",
+    "elevation_loss_wh_m",
+    "noise_rms_m",
 )
 
 CSV_HEADER = [
@@ -132,10 +141,11 @@ CSV_HEADER = [
     "is_bridge_or_tunnel",
     "is_bridge_adjacent",
     "is_implausible_grad",
+    *WH_FIELDS,
 ]
 
 # OSM-Tags, die als eigene Spalten im Geo-Output auftauchen.
-# Alles weitere landet in der "tags"-Dict-Spalte.
+# Alles weitere landet in der "tags_json"-Spalte.
 PROMOTED_TAGS = (
     "highway",
     "name",
@@ -152,17 +162,39 @@ PROMOTED_TAGS = (
     "foot",
 )
 
+_FLOAT_COLS = (
+    "length_m",
+    "gradient_abs_avg_pct",
+    "gradient_smooth_pct",
+    "gradient_endpoint_pct",
+    "elevation_gain_m",
+    "elevation_loss_m",
+    *_LADOT_FIELDS,
+    *WH_FIELDS,
+)
+
+PARQUET_FIELDS: list[tuple[str, pa.DataType]] = [
+    ("osm_id", pa.int64()),
+    *[(c, pa.float64()) for c in _FLOAT_COLS],
+    ("n_samples", pa.int32()),
+    ("is_bridge_or_tunnel", pa.bool_()),
+    ("is_bridge_adjacent", pa.bool_()),
+    ("is_implausible_grad", pa.bool_()),
+    *[(t, pa.string()) for t in PROMOTED_TAGS],
+    ("tags_json", pa.string()),
+]
+
 
 def print_welcome_banner() -> None:
     banner = r"""
-                       _ _            _        ___                          
-                      | (_)          | |      |__ \                         
-    __ _ _ __ __ _  __| |_  ___ _ __ | |_ ___    ) | ___  ___ _ __ ___      
-   / _` | '__/ _` |/ _` | |/ _ \ '_ \| __/ __|  / / / _ \/ __| '_ ` _ \     
-  | (_| | | | (_| | (_| | |  __/ | | | |_\__ \ / /_| (_) \__ \ | | | | |    
-   \__, |_|  \__,_|\__,_|_|\___|_| |_|\__|___/|____|\___/|___/_| |_| |_|    
-   __/ |                                                                    
-  |___/                                                                     
+                       _ _            _        ___
+                      | (_)          | |      |__ \
+    __ _ _ __ __ _  __| |_  ___ _ __ | |_ ___    ) | ___  ___ _ __ ___
+   / _` | '__/ _` |/ _` | |/ _ \ '_ \| __/ __|  / / / _ \/ __| '_ ` _ \
+  | (_| | | | (_| | (_| | |  __/ | | | |_\__ \ / /_| (_) \__ \ | | | | |
+   \__, |_|  \__,_|\__,_|_|\___|_| |_|\__|___/|____|\___/|___/_| |_| |_|
+   __/ |
+  |___/
 
               /\       /\        /\
              /  \     /  \  /\  /  \
@@ -194,133 +226,28 @@ def resolve_output_path(path: Path) -> Path:
     return OUTPUT_DIR / path
 
 
+def resolve_dem_spec(spec: str) -> str:
+    """Lokale Pfade wie bisher relativ zu input/ auflösen; URLs/mapterhorn unverändert."""
+    if spec == "mapterhorn" or "://" in spec:
+        return spec
+    if spec.startswith("mapterhorn:"):
+        inner = spec[len("mapterhorn:"):]
+        if "://" in inner:
+            return spec
+        return "mapterhorn:" + str(resolve_input_path(Path(inner))) + "/"
+    return str(resolve_input_path(Path(spec)))
+
+
 def is_dem_decoupled(tags) -> bool:
     """
     Way ist vom DEM "entkoppelt" — das DEM bildet das Gelände ab, nicht das
-    Straßenniveau. Trifft zu bei Brücken, Tunneln und überdeckten Strecken
-    (covered=yes, z.B. Straße unter einer Eisenbahnbrücke). Diese Ways selbst
-    bekommen Höhenmetriken=0; ihre Endknoten kontaminieren zusätzlich angrenzende
-    Ways, weil dort das DEM nicht auf der Straßenhöhe sitzt.
+    Straßenniveau. Trifft zu bei Brücken, Tunneln und überdeckten Strecken.
     """
     return (
         tags.get("bridge") not in (None, "no")
         or tags.get("tunnel") not in (None, "no")
         or tags.get("covered") not in (None, "no")
     )
-
-
-def sample_heights(
-    dem: rasterio.io.DatasetReader,
-    xs: np.ndarray,
-    ys: np.ndarray,
-    method: str = DEFAULT_SAMPLE_METHOD,
-) -> np.ndarray:
-    """
-    Samplet Höhen aus einem DEM an den Punkten (xs, ys) im DEM-CRS.
-
-    method="nearest": entspricht rasterio.sample() — jeder Sample-Punkt
-        snappt zum nächsten Pixel-Mittelpunkt. Zwei benachbarte Punkte können
-        auf denselben Pixel fallen (Δh=0) oder auf benachbarte Pixel (volle
-        Pixel-Differenz). Dadurch entsteht ein systematischer Punkt-Rausch-
-        Anteil, der den Gradient-Rauschboden auf typisch 4-5% bei 20m-DEM
-        treibt.
-
-    method="bilinear": liest ein DEM-Fenster um die Punkte und interpoliert
-        bilinear aus den 4 umliegenden Pixeln. Da benachbarte Sample-Punkte
-        überlappende Pixel-Nachbarschaften haben, sind ihre Höhen-Werte
-        räumlich korreliert — der Δh-Rauschanteil zwischen aufeinander-
-        folgenden Samples sinkt entsprechend, typisch um Faktor 2-3.
-
-    NoData-Pixel werden mit Gewicht 0 in die bilineare Mittelung einbezogen
-    (also weighted-average über gültige Ecken). Wenn alle 4 Ecken NoData
-    sind, kommt NaN raus. Punkte ausserhalb des DEM ergeben NaN.
-    """
-    if method == "nearest":
-        # Original-Verhalten: rasterio.sample mit nearest-neighbor.
-        return np.array(
-            [v[0] for v in dem.sample(list(zip(xs, ys)))], dtype=float
-        )
-
-    if method != "bilinear":
-        raise ValueError(f"Unbekannte Sample-Methode: {method!r}")
-
-    # Pixel-Koordinaten (sub-pixel) via inverse Affine-Transform.
-    inv = ~dem.transform
-    cols, rows = inv * (np.asarray(xs, dtype=float), np.asarray(ys, dtype=float))
-    cols = np.asarray(cols, dtype=float)
-    rows = np.asarray(rows, dtype=float)
-
-    n = len(cols)
-    if n == 0:
-        return np.array([], dtype=float)
-
-    # Bounding-Window mit 1-Pixel-Puffer in jede Richtung, damit floor/ceil
-    # an den Rändern noch existierende Pixel treffen.
-    col_min = int(np.floor(np.nanmin(cols))) - 1
-    col_max = int(np.ceil(np.nanmax(cols))) + 1
-    row_min = int(np.floor(np.nanmin(rows))) - 1
-    row_max = int(np.ceil(np.nanmax(rows))) + 1
-
-    col_min = max(0, col_min)
-    row_min = max(0, row_min)
-    col_max = min(dem.width, col_max)
-    row_max = min(dem.height, row_max)
-
-    if col_max <= col_min or row_max <= row_min:
-        return np.full(n, np.nan)
-
-    window = Window(col_min, row_min, col_max - col_min, row_max - row_min)
-    arr = dem.read(1, window=window).astype(float)
-
-    nodata = dem.nodata
-    if nodata is not None:
-        arr[arr == nodata] = np.nan
-
-    # Pixel-Indices relativ zum Window.
-    cols_w = cols - col_min
-    rows_w = rows - row_min
-
-    col0 = np.floor(cols_w).astype(int)
-    row0 = np.floor(rows_w).astype(int)
-    col1 = col0 + 1
-    row1 = row0 + 1
-
-    h, w = arr.shape
-    # In-Window-Maske: wenn col0/row0 außerhalb, sind alle 4 Ecken nicht da.
-    in_window = (col0 >= 0) & (row0 >= 0) & (col1 < w) & (row1 < h)
-
-    col0c = np.clip(col0, 0, max(w - 1, 0))
-    col1c = np.clip(col1, 0, max(w - 1, 0))
-    row0c = np.clip(row0, 0, max(h - 1, 0))
-    row1c = np.clip(row1, 0, max(h - 1, 0))
-
-    fx = cols_w - col0
-    fy = rows_w - row0
-
-    v00 = arr[row0c, col0c]
-    v10 = arr[row0c, col1c]
-    v01 = arr[row1c, col0c]
-    v11 = arr[row1c, col1c]
-
-    weights = np.stack([
-        (1 - fx) * (1 - fy),
-        fx * (1 - fy),
-        (1 - fx) * fy,
-        fx * fy,
-    ])
-    values = np.stack([v00, v10, v01, v11])
-
-    # Bei NoData-Ecken: Gewicht auf 0, Wert auf 0 — dann normalisieren.
-    valid = np.isfinite(values)
-    valid_weights = np.where(valid, weights, 0.0)
-    weight_sum = valid_weights.sum(axis=0)
-    values_filled = np.where(valid, values, 0.0)
-    weighted = (values_filled * valid_weights).sum(axis=0)
-
-    with np.errstate(invalid="ignore", divide="ignore"):
-        out = np.where(weight_sum > 0, weighted / weight_sum, np.nan)
-    out[~in_window] = np.nan
-    return out
 
 
 def savgol_smooth(
@@ -330,17 +257,8 @@ def savgol_smooth(
 ) -> np.ndarray | None:
     """
     Savitzky-Golay-Smoothing für ein 1D-Höhenprofil. Gibt None zurück, wenn
-    das Profil zu kurz für die gewählte Fenstergröße ist.
-
-    NaN-Werte (DEM-Lücken) werden vorher linear interpoliert, sonst würde
-    jedes Fenster, das einen NaN enthält, kollabieren. An den Rändern wird
-    mit Replikation des Randwerts ('edge') gepaddet — für offene Profile
-    (Straßen) neutraler als Reflexion, die fälschlicherweise eine Symmetrie
-    an den Endpunkten unterstellt.
-
-    Window=5/polyorder=2 ergibt die klassischen Koeffizienten [-3,12,17,12,-3]/35;
-    werden hier aber generisch über Pseudoinverse einer Vandermonde-Matrix
-    berechnet, damit auch window=7 oder 9 funktionieren.
+    das Profil zu kurz für die gewählte Fenstergröße ist. NaN-Werte werden
+    vorher linear interpoliert, an den Rändern wird mit dem Randwert gepaddet.
     """
     if window <= polyorder or window % 2 == 0 or window < 3:
         raise ValueError(
@@ -360,9 +278,6 @@ def savgol_smooth(
 
     half = window // 2
     xx = np.arange(-half, half + 1, dtype=float)
-    # Smoothing-Koeffizienten = erste Zeile der Pseudoinversen der
-    # Vandermonde-Matrix (entspricht dem konstanten Glied im lokal
-    # gefitteten Polynom an x=0).
     A = np.vander(xx, polyorder + 1, increasing=True)
     coeffs = np.linalg.pinv(A)[0]
     padded = np.pad(values, half, mode="edge")
@@ -402,9 +317,42 @@ def resample_line(
     return np.asarray(new_xs), np.asarray(new_ys), total_len
 
 
+def _wh_block(
+    mx: np.ndarray,
+    my: np.ndarray,
+    total_len: float,
+    dem,
+    to_dem: Transformer,
+    params: WhParams,
+    drop_first: bool,
+    drop_last: bool,
+) -> tuple[dict | None, np.ndarray | None]:
+    """Whittaker-Profil: gleichmäßig abtasten, Gewichte setzen, glätten."""
+    xs_u, ys_u, s_u, step_u, _ = uniform_resample(mx, my, params.spacing_m)
+    if step_u <= 0:
+        return None, None
+    ux, uy = to_dem.transform(xs_u, ys_u)
+    h_u = dem.sample_points(np.asarray(ux), np.asarray(uy))
+    finite = np.isfinite(h_u)
+    w_u = finite.astype(float)
+    if drop_first:
+        w_u[s_u <= params.bridge_buffer_m] = 0.0
+    if drop_last:
+        w_u[s_u >= total_len - params.bridge_buffer_m] = 0.0
+    if np.count_nonzero(w_u) < 2:
+        # Way zu kurz für den Puffer: nur die Endpunkte selbst verwerfen
+        w_u = finite.astype(float)
+        if drop_first:
+            w_u[0] = 0.0
+        if drop_last:
+            w_u[-1] = 0.0
+    m = wh_profile_metrics(h_u, w_u, step_u, total_len, params)
+    return m, (s_u if m is not None else None)
+
+
 def compute_way_stats(
-    coords: list[tuple[float, float]],
-    dem: rasterio.io.DatasetReader,
+    coords,
+    dem,
     to_dem: Transformer,
     to_metric: Transformer,
     resample_m: float,
@@ -415,24 +363,30 @@ def compute_way_stats(
     sample_method: str = DEFAULT_SAMPLE_METHOD,
     drop_first_height: bool = False,
     drop_last_height: bool = False,
+    wh_params: WhParams | None = None,
+    query_node_idx=(),
 ) -> dict:
     """
     Liefert {length_m, gradient_abs_avg, gradient_smooth, gradient_endpoint,
-    elevation_gain_m, elevation_loss_m, n_samples, is_implausible}.
+    elevation_gain_m, elevation_loss_m, n_samples, is_implausible, ladot_bins,
+    wh (dict|None), node_elev}.
 
-    Gradient-Werte (alle drei) sind None, wenn:
-      - der Way kürzer als min_length_m ist (Gate gegen Mikro-Ways),
-      - oder das Höhenprofil komplett NoData ist,
-      - oder die jeweilige Methodik degeneriert (z.B. zu wenige Samples für
-        die Smooth-Window-Größe → gradient_smooth bleibt None).
+    ``dem`` ist eine Höhenquelle aus dem_sources (oder ein rasterio-Dataset,
+    das automatisch eingepackt wird). ``node_elev`` enthält für die Knoten in
+    ``query_node_idx`` die Höhe aus dem geglätteten Whittaker-Profil – die
+    Grundlage für die Brücken-/Tunnel-Interpolation.
 
-    Gain/Loss werden immer auf dem Roh-Profil gerechnet, unabhängig vom Gate.
+    Klassische Gradient-Werte sind None, wenn der Way kürzer als min_length_m
+    ist, das Profil komplett NoData ist oder die Methode degeneriert.
     """
-    lons = np.array([c[0] for c in coords])
-    lats = np.array([c[1] for c in coords])
+    if not hasattr(dem, "sample_points"):
+        dem = GeoTiffDem.from_dataset(dem, method=sample_method)
 
-    mx, my = to_metric.transform(lons, lats)
-    mx_r, my_r, total_len = resample_line(np.asarray(mx), np.asarray(my), resample_m)
+    coords = np.asarray(coords, dtype=float)
+    mx, my = to_metric.transform(coords[:, 0], coords[:, 1])
+    mx = np.asarray(mx, dtype=float)
+    my = np.asarray(my, dtype=float)
+    mx_r, my_r, total_len = resample_line(mx, my, resample_m)
 
     result = {
         "length_m": total_len,
@@ -443,22 +397,31 @@ def compute_way_stats(
         "elevation_loss_m": None,
         "n_samples": 0,
         "is_implausible": 0,
-        # LADOT-Bins (signed) — alle None bis nachgewiesen sinnvoll berechenbar.
         "ladot_bins": {f: None for f in _LADOT_FIELDS},
+        "wh": None,
+        "node_elev": {},
     }
 
     if total_len == 0:
         return result
 
+    # --- Whittaker-Variante -------------------------------------------------
+    if wh_params is not None:
+        wh, s_u = _wh_block(mx, my, total_len, dem, to_dem, wh_params,
+                            drop_first_height, drop_last_height)
+        if wh is not None:
+            if len(query_node_idx):
+                node_cum = np.concatenate(([0.0], np.cumsum(np.hypot(np.diff(mx), np.diff(my)))))
+                for i in query_node_idx:
+                    result["node_elev"][int(i)] = float(np.interp(node_cum[i], s_u, wh["z"]))
+            if total_len >= min_length_m:
+                result["wh"] = wh
+
+    # --- Klassische Metriken (unverändert) ----------------------------------
     sx, sy = to_dem.transform(mx_r, my_r)
-    heights = sample_heights(dem, np.asarray(sx), np.asarray(sy), method=sample_method)
+    heights = dem.sample_points(np.asarray(sx), np.asarray(sy))
     result["n_samples"] = len(heights)
 
-    # Brücken-Anschluss-Kontamination: erste/letzte Höhe wegwerfen, wenn der
-    # Endpunkt an einer Brücke/Tunnel/überdeckten Strecke hängt. savgol_smooth
-    # interpoliert den fehlenden Wert anschließend linear aus den Nachbarn —
-    # so verschwindet der künstliche Sprung Straßenhöhe ↔ Gelände drunter,
-    # ohne dass ein Sample komplett verloren geht.
     if drop_first_height and heights.size >= 1:
         heights[0] = np.nan
     if drop_last_height and heights.size >= 1:
@@ -472,18 +435,14 @@ def compute_way_stats(
     seg_len = np.hypot(seg_dx, seg_dy)
     seg_dh = np.diff(heights)
 
-    # Gain/Loss immer auf dem Roh-Profil — bleibt vergleichbar zu früheren Runs.
     valid_dh = seg_dh[np.isfinite(seg_dh)]
     if valid_dh.size > 0:
         result["elevation_gain_m"] = float(np.sum(valid_dh[valid_dh > 0]))
         result["elevation_loss_m"] = float(-np.sum(valid_dh[valid_dh < 0]))
 
-    # Length-Gate: bei Mikro-Ways wird jeder Sample-Wackler zu Megasteigung.
-    # Alle drei Gradient-Spalten bleiben None.
     if total_len < min_length_m:
         return result
 
-    # 1) Klassisches längengewichtetes |dh|/dl
     with np.errstate(invalid="ignore", divide="ignore"):
         seg_grad_abs = np.abs(seg_dh) / np.where(seg_len > 0, seg_len, np.nan)
     valid = np.isfinite(seg_grad_abs) & (seg_len > 0)
@@ -492,9 +451,6 @@ def compute_way_stats(
             np.average(seg_grad_abs[valid], weights=seg_len[valid])
         )
 
-    # 2) Geglättet — gleiche Mittelungsmethode, aber auf savgol-Profil.
-    # Auf demselben Profil rechnen wir auch die LADOT-Bins, damit der DEM-
-    # Rauschboden nicht systematisch in die 2-4%-/4-6%-Bins läuft.
     smoothed = savgol_smooth(heights, window=smooth_window, polyorder=smooth_polyorder)
     if smoothed is not None:
         seg_dh_s = np.diff(smoothed)
@@ -507,8 +463,6 @@ def compute_way_stats(
                 np.average(seg_grad_abs_s[valid_s], weights=seg_len[valid_s])
             )
 
-        # LADOT-Bins: längengewichteter Anteil des Ways pro Bin, signed.
-        # fwd = positive Steigung (bergauf in Way-Richtung), bwd = negative.
         valid_signed = np.isfinite(seg_signed_s) & (seg_len > 0)
         valid_total_len = float(np.sum(seg_len[valid_signed]))
         if valid_total_len > 0:
@@ -522,21 +476,15 @@ def compute_way_stats(
                     np.sum(seg_len[bwd_mask]) / valid_total_len * 100.0
                 )
 
-    # 3) Endpunkt — nur erster und letzter gültiger Sample.
     finite_idx = np.where(np.isfinite(heights))[0]
     if finite_idx.size >= 2:
         h_first = heights[finite_idx[0]]
         h_last = heights[finite_idx[-1]]
-        # Distanz zwischen erstem und letztem gültigen Sample entlang der
-        # Wegstrecke (nicht Luftlinie, damit fairer Vergleich mit den anderen).
         cumlen = np.concatenate(([0.0], np.cumsum(seg_len)))
         endpoint_len = float(cumlen[finite_idx[-1]] - cumlen[finite_idx[0]])
         if endpoint_len > 0:
             result["gradient_endpoint"] = float(abs(h_last - h_first) / endpoint_len)
 
-    # Implausibilitäts-Flag — auf der empfohlenen smooth-Metrik. Wert bleibt
-    # erhalten, nur das Flag wird gesetzt; downstream kann dann selbst entscheiden,
-    # ob diese Ways gefiltert oder gekappt werden sollen.
     if (
         result["gradient_smooth"] is not None
         and result["gradient_smooth"] * 100 > steep_flag_pct
@@ -547,202 +495,35 @@ def compute_way_stats(
 
 
 def fmt(value: float | None, digits: int) -> str:
-    if value is None:
+    if value is None or (isinstance(value, float) and not math.isfinite(value)):
         return ""
     return f"{value:.{digits}f}"
 
 
-class StreamingHandler(osmium.SimpleHandler):
-    """
-    Verarbeitet jeden relevanten Way direkt und schreibt eine CSV-Zeile.
-    Sammelt optional Datensätze für FlatGeobuf-Output, wenn collect_geo=True.
-    """
+def _round(value: float | None, digits: int = 1) -> float | None:
+    if value is None or not math.isfinite(value):
+        return None
+    return round(float(value), digits)
 
-    def __init__(
-        self,
-        dem: rasterio.io.DatasetReader,
-        to_dem: Transformer,
-        to_metric: Transformer,
-        resample_m: float,
-        writer,
-        progress: tqdm,
-        collect_geo: bool = False,
-        min_length_m: float = DEFAULT_MIN_LENGTH_M,
-        smooth_window: int = DEFAULT_SMOOTH_WINDOW,
-        smooth_polyorder: int = DEFAULT_SMOOTH_POLYORDER,
-        steep_flag_pct: float = DEFAULT_STEEP_FLAG_PCT,
-        sample_method: str = DEFAULT_SAMPLE_METHOD,
-        decoupled_endnodes: set[int] | None = None,
-    ) -> None:
-        super().__init__()
-        self.dem = dem
-        self.to_dem = to_dem
-        self.to_metric = to_metric
-        self.resample_m = resample_m
-        self.writer = writer
-        self.progress = progress
-        self.count = 0
-        self.skipped = 0
-        self.collect_geo = collect_geo
-        self.min_length_m = min_length_m
-        self.smooth_window = smooth_window
-        self.smooth_polyorder = smooth_polyorder
-        self.steep_flag_pct = steep_flag_pct
-        self.sample_method = sample_method
-        self.decoupled_endnodes: set[int] = decoupled_endnodes or set()
-        # Liste von Dicts; jeweils alle Felder inkl. coords (lon,lat-Tuples).
-        self.records: list[dict] = []
 
-    def way(self, w) -> None:
-        highway = w.tags.get("highway")
-        if highway not in HIGHWAY_WHITELIST:
-            return
+# ---------------------------------------------------------------------------
+# PBF lesen
+# ---------------------------------------------------------------------------
 
-        try:
-            valid_nodes = [
-                (n.lon, n.lat, n.ref) for n in w.nodes if n.location.valid()
-            ]
-        except osmium.InvalidLocationError:
-            self.skipped += 1
-            return
-        if len(valid_nodes) < 2:
-            self.skipped += 1
-            return
 
-        coords = [(lon, lat) for lon, lat, _ in valid_nodes]
-        first_node_id = valid_nodes[0][2]
-        last_node_id = valid_nodes[-1][2]
-
-        is_bridge_or_tunnel = is_dem_decoupled(w.tags)
-
-        # Brücken-Anschluss-Erkennung: wenn der erste oder letzte Node des
-        # Ways ein Endknoten eines anderen bridge/tunnel/covered Ways ist,
-        # liegt dort die Straßenhöhe (Brückenkante), aber das DEM zeigt das
-        # Gelände drunter — der entsprechende Sample-Wert würde eine
-        # künstliche Höhenstufe ins Profil reißen. Wir invalidieren ihn,
-        # savgol_smooth interpoliert ihn dann linear aus den Nachbarn.
-        drop_first = (
-            not is_bridge_or_tunnel and first_node_id in self.decoupled_endnodes
-        )
-        drop_last = (
-            not is_bridge_or_tunnel and last_node_id in self.decoupled_endnodes
-        )
-        is_bridge_adjacent = drop_first or drop_last
-
-        if is_bridge_or_tunnel:
-            # Länge in Meter trotzdem berechnen, Höhenmetriken auf 0.
-            lons = np.array([c[0] for c in coords])
-            lats = np.array([c[1] for c in coords])
-            mx, my = self.to_metric.transform(lons, lats)
-            length_m = float(np.hypot(np.diff(mx), np.diff(my)).sum())
-            grad_abs_avg = 0.0
-            grad_smooth = 0.0
-            grad_endpoint = 0.0
-            elev_gain = 0.0
-            elev_loss = 0.0
-            n_samples = 0
-            is_implausible = 0
-            ladot_bins = {f: 0.0 for f in _LADOT_FIELDS}
-        else:
-            stats = compute_way_stats(
-                coords,
-                self.dem,
-                self.to_dem,
-                self.to_metric,
-                self.resample_m,
-                min_length_m=self.min_length_m,
-                smooth_window=self.smooth_window,
-                smooth_polyorder=self.smooth_polyorder,
-                steep_flag_pct=self.steep_flag_pct,
-                sample_method=self.sample_method,
-                drop_first_height=drop_first,
-                drop_last_height=drop_last,
-            )
-            length_m = stats["length_m"]
-            grad_abs_avg = stats["gradient_abs_avg"]
-            grad_smooth = stats["gradient_smooth"]
-            grad_endpoint = stats["gradient_endpoint"]
-            elev_gain = stats["elevation_gain_m"]
-            elev_loss = stats["elevation_loss_m"]
-            n_samples = stats["n_samples"]
-            is_implausible = stats["is_implausible"]
-            ladot_bins = stats["ladot_bins"]
-
-        grad_abs_pct = grad_abs_avg * 100 if grad_abs_avg is not None else None
-        grad_smooth_pct = grad_smooth * 100 if grad_smooth is not None else None
-        grad_endpoint_pct = grad_endpoint * 100 if grad_endpoint is not None else None
-        ladot_cells = [fmt(ladot_bins[f], 1) for f in _LADOT_FIELDS]
-
-        # CSV-Zeile.
-        if is_bridge_or_tunnel:
-            self.writer.writerow(
-                [
-                    w.id,
-                    f"{length_m:.2f}",
-                    "0.0",
-                    "0.0",
-                    "0.0",
-                    "0.0",
-                    "0.0",
-                    *(["0.0"] * len(_LADOT_FIELDS)),
-                    0,
-                    1,
-                    0,
-                    0,
-                ]
-            )
-        else:
-            self.writer.writerow(
-                [
-                    w.id,
-                    fmt(length_m, 0),
-                    fmt(grad_abs_pct, 1),
-                    fmt(grad_smooth_pct, 1),
-                    fmt(grad_endpoint_pct, 1),
-                    fmt(elev_gain, 1),
-                    fmt(elev_loss, 1),
-                    *ladot_cells,
-                    n_samples,
-                    0,
-                    int(is_bridge_adjacent),
-                    is_implausible,
-                ]
-            )
-
-        if self.collect_geo:
-            # Alle Tags als Dict einsammeln; promoted Tags zusätzlich als
-            # Top-Level-Felder beim Aufbau des GeoDataFrames extrahieren.
-            tags = {k: v for k, v in w.tags}
-            self.records.append(
-                {
-                    "osm_id": w.id,
-                    "coords": coords,
-                    "length_m": length_m,
-                    "gradient_abs_avg_pct": grad_abs_pct,
-                    "gradient_smooth_pct": grad_smooth_pct,
-                    "gradient_endpoint_pct": grad_endpoint_pct,
-                    "elevation_gain_m": elev_gain,
-                    "elevation_loss_m": elev_loss,
-                    "n_samples": n_samples,
-                    "is_bridge_or_tunnel": is_bridge_or_tunnel,
-                    "is_bridge_adjacent": is_bridge_adjacent,
-                    "is_implausible_grad": is_implausible,
-                    "ladot_bins": ladot_bins,
-                    "tags": tags,
-                }
-            )
-
-        self.count += 1
-        self.progress.update(1)
+@dataclass(slots=True)
+class WayRecord:
+    osm_id: int
+    coords: np.ndarray  # (n, 2) lon/lat
+    node_ids: np.ndarray  # (n,) int64
+    decoupled: bool
+    tags: dict | None
 
 
 class WayCounter(osmium.SimpleHandler):
     """
-    Erster PBF-Pass: zählt relevante Highway-Ways und sammelt nebenher die
-    End-Node-IDs aller bridge/tunnel/covered Ways. Diese Endknoten dienen
-    im zweiten Pass dazu, Anschluss-Ways an Brücken/Tunnel/überdeckten
-    Strecken zu erkennen, deren erstes bzw. letztes DEM-Sample sonst eine
-    künstliche Höhenstufe (Straßenhöhe ↔ Gelände drunter) zeigen würde.
+    Erster PBF-Pass: zählt relevante Highway-Ways und sammelt die End-Node-IDs
+    aller bridge/tunnel/covered Ways (für Anschluss-Erkennung und Interpolation).
     """
 
     def __init__(self) -> None:
@@ -761,6 +542,39 @@ class WayCounter(osmium.SimpleHandler):
                 self.decoupled_endnodes.add(nodes[-1].ref)
 
 
+class WayCollector(osmium.SimpleHandler):
+    """Zweiter PBF-Pass: Geometrien (und optional Tags) einsammeln."""
+
+    def __init__(self, progress: tqdm, collect_tags: bool) -> None:
+        super().__init__()
+        self.progress = progress
+        self.collect_tags = collect_tags
+        self.records: list[WayRecord] = []
+        self.skipped = 0
+
+    def way(self, w) -> None:
+        if w.tags.get("highway") not in HIGHWAY_WHITELIST:
+            return
+        try:
+            nodes = [(n.lon, n.lat, n.ref) for n in w.nodes if n.location.valid()]
+        except osmium.InvalidLocationError:
+            self.skipped += 1
+            return
+        if len(nodes) < 2:
+            self.skipped += 1
+            return
+        self.records.append(
+            WayRecord(
+                osm_id=w.id,
+                coords=np.array([(lon, lat) for lon, lat, _ in nodes], dtype=float),
+                node_ids=np.array([ref for _, _, ref in nodes], dtype=np.int64),
+                decoupled=is_dem_decoupled(w.tags),
+                tags={k: v for k, v in w.tags} if self.collect_tags else None,
+            )
+        )
+        self.progress.update(1)
+
+
 def count_relevant_ways(pbf_path: Path) -> tuple[int, set[int]]:
     log.info("Zähle Highway-Ways in %s ...", pbf_path)
     counter = WayCounter()
@@ -772,234 +586,221 @@ def count_relevant_ways(pbf_path: Path) -> tuple[int, set[int]]:
     return counter.count, counter.decoupled_endnodes
 
 
+def _part1by1(v: np.ndarray) -> np.ndarray:
+    v = v.astype(np.uint64) & 0xFFFF
+    v = (v | (v << 8)) & 0x00FF00FF
+    v = (v | (v << 4)) & 0x0F0F0F0F
+    v = (v | (v << 2)) & 0x33333333
+    v = (v | (v << 1)) & 0x55555555
+    return v
+
+
+def spatial_order(records: list[WayRecord], zoom: int = 14) -> np.ndarray:
+    """Morton-Reihenfolge der z14-Kachel des ersten Knotens (Kachel-Cache-freundlich)."""
+    if not records:
+        return np.array([], dtype=int)
+    first = np.array([r.coords[0] for r in records])
+    n = 2 ** zoom
+    lat = np.clip(first[:, 1], -85.0511, 85.0511)
+    x = np.clip(((first[:, 0] + 180.0) / 360.0 * n).astype(np.int64), 0, n - 1)
+    y = np.clip(((1.0 - np.arcsinh(np.tan(np.radians(lat))) / math.pi) / 2.0 * n).astype(np.int64), 0, n - 1)
+    key = _part1by1(x) | (_part1by1(y) << np.uint64(1))
+    return np.argsort(key, kind="stable")
+
+
+# ---------------------------------------------------------------------------
+# Ausgabe
+# ---------------------------------------------------------------------------
+
+
+def build_row(rec: WayRecord, stats: dict, is_bridge_adjacent: bool) -> dict:
+    pct = lambda v: None if v is None else v * 100.0  # noqa: E731
+    wh = stats.get("wh") or {}
+    row = {
+        "osm_id": rec.osm_id,
+        "length_m": stats["length_m"],
+        "gradient_abs_avg_pct": pct(stats["gradient_abs_avg"]),
+        "gradient_smooth_pct": pct(stats["gradient_smooth"]),
+        "gradient_endpoint_pct": pct(stats["gradient_endpoint"]),
+        "elevation_gain_m": stats["elevation_gain_m"],
+        "elevation_loss_m": stats["elevation_loss_m"],
+        **stats["ladot_bins"],
+        "n_samples": stats["n_samples"],
+        "is_bridge_or_tunnel": rec.decoupled,
+        "is_bridge_adjacent": is_bridge_adjacent,
+        "is_implausible_grad": bool(stats["is_implausible"]),
+        "gradient_wh_pct": pct(wh.get("gradient_wh")),
+        "grade_wh_net_pct": pct(wh.get("grade_wh_net")),
+        "max_grade_wh_pct": pct(wh.get("max_grade_wh")),
+        "elevation_gain_wh_m": wh.get("elevation_gain_wh_m"),
+        "elevation_loss_wh_m": wh.get("elevation_loss_wh_m"),
+        "noise_rms_m": wh.get("noise_rms_m"),
+    }
+    return row
+
+
+def csv_cells(row: dict) -> list:
+    if row["is_bridge_or_tunnel"]:
+        old = [f"{row['length_m']:.2f}", "0.0", "0.0", "0.0", "0.0", "0.0",
+               *(["0.0"] * len(_LADOT_FIELDS)), 0, 1, 0, 0]
+    else:
+        old = [
+            fmt(row["length_m"], 0),
+            fmt(row["gradient_abs_avg_pct"], 1),
+            fmt(row["gradient_smooth_pct"], 1),
+            fmt(row["gradient_endpoint_pct"], 1),
+            fmt(row["elevation_gain_m"], 1),
+            fmt(row["elevation_loss_m"], 1),
+            *[fmt(row[f], 1) for f in _LADOT_FIELDS],
+            row["n_samples"],
+            0,
+            int(row["is_bridge_adjacent"]),
+            int(row["is_implausible_grad"]),
+        ]
+    new = [fmt(row[f], 2 if f == "noise_rms_m" else 1) for f in WH_FIELDS]
+    return [row["osm_id"], *old, *new]
+
+
+def parquet_row(row: dict, tags: dict | None) -> dict:
+    out = dict(row)
+    if row["is_bridge_or_tunnel"]:
+        for c in ("gradient_abs_avg_pct", "gradient_smooth_pct", "gradient_endpoint_pct",
+                  "elevation_gain_m", "elevation_loss_m", *_LADOT_FIELDS):
+            out[c] = 0.0
+    for c in _FLOAT_COLS:
+        out[c] = _round(out.get(c), 2 if c == "noise_rms_m" else 1)
+    remaining = dict(tags or {})
+    for key in PROMOTED_TAGS:
+        out[key] = remaining.pop(key, None)
+    out["tags_json"] = json.dumps(remaining, ensure_ascii=False) if remaining else None
+    return out
+
+
 def check_fgb_deps() -> None:
-    """
-    Prüft Abhängigkeiten für FlatGeobuf-Output.
-    FGB braucht geopandas + shapely + (pyogrio oder fiona) für den Write-Driver.
-    """
     missing = []
-    try:
-        import geopandas  # noqa: F401
-    except ImportError:
-        missing.append("geopandas")
-    try:
-        import shapely  # noqa: F401
-    except ImportError:
-        missing.append("shapely")
-    # Mindestens einer von pyogrio/fiona muss da sein.
-    has_io = False
-    try:
-        import pyogrio  # noqa: F401
-        has_io = True
-    except ImportError:
-        pass
-    if not has_io:
+    for mod in ("geopandas", "shapely", "pyogrio"):
         try:
-            import fiona  # noqa: F401
-            has_io = True
+            __import__(mod)
         except ImportError:
-            pass
-    if not has_io:
-        missing.append("pyogrio (oder fiona)")
-
+            missing.append(mod)
     if missing:
-        raise SystemExit(
-            "Für --out-fgb fehlen Abhängigkeiten: "
-            + ", ".join(missing)
-            + "\nInstalliere mit: pip install "
-            + " ".join(m for m in missing if "oder" not in m)
-            + (" pyogrio" if any("pyogrio" in m for m in missing) else "")
-        )
+        raise SystemExit("Für --out-fgb fehlen Abhängigkeiten: " + ", ".join(missing)
+                         + "\nInstalliere mit: uv add " + " ".join(missing))
 
 
-def build_geodataframe(records: list[dict], simplify_m: float = 0.0):
-    """
-    Baut aus den gesammelten Records ein GeoDataFrame in EPSG:4326.
-    Sortiert die Zeilen räumlich (Hilbert-Curve), was beim Spatial-Index-Aufbau
-    in QGIS/GDAL hilft. Die tags-Dict-Spalte wird zu einem JSON-String
-    serialisiert, damit GDAL nicht über Map/Struct-Spalten stolpert.
-
-    Wenn simplify_m > 0, werden LineStrings mit Douglas-Peucker vereinfacht
-    (Toleranz in Metern). Das macht die Geometrien kompakter und das Rendering
-    in QGIS spürbar schneller.
-    """
-    import json
-
+def write_flatgeobuf(rows: list[dict], coords: list[np.ndarray], out_path: Path, simplify_m: float = 0.0) -> None:
+    """FlatGeobuf (räumlich sortiert) für QGIS; Records werden dafür im Speicher gehalten."""
     import geopandas as gpd
-    from shapely.geometry import LineString
 
-    log.info("Baue GeoDataFrame aus %d Records ...", len(records))
+    from geo_output import lines_from_coords, simplify_lines
 
-    rows = []
-    geoms = []
-    for rec in records:
-        tags = rec["tags"]
-        row = {
-            "osm_id": rec["osm_id"],
-            "length_m": rec["length_m"],
-            "gradient_abs_avg_pct": rec["gradient_abs_avg_pct"],
-            "gradient_smooth_pct": rec["gradient_smooth_pct"],
-            "gradient_endpoint_pct": rec["gradient_endpoint_pct"],
-            "elevation_gain_m": rec["elevation_gain_m"],
-            "elevation_loss_m": rec["elevation_loss_m"],
-            "n_samples": rec["n_samples"],
-            "is_bridge_or_tunnel": rec["is_bridge_or_tunnel"],
-            "is_bridge_adjacent": rec["is_bridge_adjacent"],
-            "is_implausible_grad": rec["is_implausible_grad"],
-        }
-        for f in _LADOT_FIELDS:
-            row[f] = rec["ladot_bins"][f]
-        # Promoted Tags als eigene Spalten; Rest als JSON-String, damit
-        # das Schema flach bleibt und QGIS/GDAL es problemlos lesen.
-        remaining_tags = dict(tags)
-        for key in PROMOTED_TAGS:
-            row[key] = remaining_tags.pop(key, None)
-        row["tags_json"] = json.dumps(remaining_tags, ensure_ascii=False) if remaining_tags else None
-        rows.append(row)
-        geoms.append(LineString(rec["coords"]))
-
+    log.info("Baue GeoDataFrame aus %d Records ...", len(rows))
+    geoms = simplify_lines(lines_from_coords(coords), simplify_m)
     gdf = gpd.GeoDataFrame(rows, geometry=geoms, crs="EPSG:4326")
-
-    # Numerische Spalten auf 1 Nachkommastelle runden — die im DEM enthaltene
-    # Genauigkeit ist ohnehin auf Dezimeter-Niveau, mehr Stellen täuschen nur
-    # Präzision vor. NaN bleibt NaN. osm_id, n_samples und Flags sind
-    # Integers und werden nicht angefasst.
-    round_cols = [
-        "length_m",
-        "gradient_abs_avg_pct",
-        "gradient_smooth_pct",
-        "gradient_endpoint_pct",
-        "elevation_gain_m",
-        "elevation_loss_m",
-        *_LADOT_FIELDS,
-    ]
-    for col in round_cols:
-        if col in gdf.columns:
-            gdf[col] = gdf[col].round(1)
-
-    if simplify_m > 0:
-        # Simplify in metrischem CRS für sinnvolle Toleranz-Interpretation,
-        # dann zurück nach WGS84.
-        log.info("Vereinfache Geometrien (Douglas-Peucker, %g m) ...", simplify_m)
-        n_before = sum(len(g.coords) for g in gdf.geometry)
-        gdf_m = gdf.to_crs("EPSG:3857")
-        gdf_m["geometry"] = gdf_m.geometry.simplify(simplify_m, preserve_topology=False)
-        gdf = gdf_m.to_crs("EPSG:4326")
-        n_after = sum(len(g.coords) for g in gdf.geometry)
-        log.info(
-            "Stützpunkte: %d → %d (%.1f%% reduziert).",
-            n_before, n_after, 100 * (1 - n_after / max(n_before, 1)),
-        )
-
-    # Räumliche Sortierung via Hilbert-Distance — sorgt dafür, dass
-    # benachbarte Zeilen auch räumlich nahe sind. Macht den Spatial-Index-
-    # Aufbau in QGIS schneller und Pan/Zoom-Rendering effizienter.
     try:
-        log.info("Sortiere Geometrien räumlich (Hilbert) ...")
-        hilbert = gdf.geometry.hilbert_distance()
-        gdf = gdf.iloc[hilbert.argsort()].reset_index(drop=True)
+        gdf = gdf.iloc[gdf.geometry.hilbert_distance().argsort()].reset_index(drop=True)
     except AttributeError:
-        log.info("hilbert_distance nicht verfügbar, sortiere nach Centroid-Y.")
         gdf = gdf.iloc[gdf.geometry.centroid.y.argsort()].reset_index(drop=True)
-
-    return gdf
-
-
-def write_flatgeobuf(records: list[dict], out_path: Path, simplify_m: float = 0.0) -> None:
-    """
-    Schreibt ein FlatGeobuf. Tippecanoe kann FGB direkt einlesen — der
-    geojsonl-Zwischenschritt entfällt damit komplett in der Tile-Pipeline.
-    QGIS liest FGB ebenfalls; ein Spatial-Index wird beim ersten Öffnen
-    automatisch aufgebaut.
-    """
-    gdf = build_geodataframe(records, simplify_m=simplify_m)
     log.info("Schreibe FlatGeobuf nach %s ...", out_path)
     gdf.to_file(out_path, driver="FlatGeobuf")
     log.info("FlatGeobuf geschrieben: %s (%d Zeilen)", out_path, len(gdf))
 
 
+# ---------------------------------------------------------------------------
+# Brücken/Tunnel
+# ---------------------------------------------------------------------------
+
+
+def decoupled_stats(
+    rec: WayRecord,
+    to_metric: Transformer,
+    elev: dict[int, float],
+    vertex_set: set[int],
+    min_length_m: float,
+) -> dict:
+    mx, my = to_metric.transform(rec.coords[:, 0], rec.coords[:, 1])
+    cum = np.concatenate(([0.0], np.cumsum(np.hypot(np.diff(mx), np.diff(my)))))
+    length = float(cum[-1])
+    stats = {
+        "length_m": length, "gradient_abs_avg": 0.0, "gradient_smooth": 0.0,
+        "gradient_endpoint": 0.0, "elevation_gain_m": 0.0, "elevation_loss_m": 0.0,
+        "n_samples": 0, "is_implausible": 0, "ladot_bins": {f: 0.0 for f in _LADOT_FIELDS},
+        "wh": None,
+    }
+    h_first = elev.get(int(rec.node_ids[0]))
+    h_last = elev.get(int(rec.node_ids[-1]))
+    if h_first is None or h_last is None or length <= 0 or length < min_length_m:
+        return stats
+    gain = loss = 0.0
+    max_grade = 0.0
+    for a, b, sub_len in split_edges(rec.node_ids, cum, vertex_set):
+        ha, hb = elev.get(a), elev.get(b)
+        if ha is None or hb is None:
+            continue
+        dh = hb - ha
+        gain += max(dh, 0.0)
+        loss += max(-dh, 0.0)
+        max_grade = max(max_grade, abs(dh) / sub_len)
+    net = (h_last - h_first) / length
+    stats["wh"] = {
+        "gradient_wh": (gain + loss) / length,
+        "grade_wh_net": net,
+        "max_grade_wh": max(max_grade, abs(net)),
+        "elevation_gain_wh_m": gain,
+        "elevation_loss_wh_m": loss,
+        "noise_rms_m": None,
+    }
+    return stats
+
+
+# ---------------------------------------------------------------------------
+# main
+# ---------------------------------------------------------------------------
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--pbf", required=True, type=Path, help="OSM-PBF-Datei")
-    parser.add_argument("--dem", required=True, type=Path, help="GeoTIFF mit Höhen")
+    parser.add_argument(
+        "--dem", required=True,
+        help=("Höhenquelle: GeoTIFF-Pfad, 'mapterhorn' (download.mapterhorn.com), "
+              "'mapterhorn:<URL-oder-Ordner>' (Mirror im Mapterhorn-Layout) oder ein einzelnes .pmtiles"),
+    )
+    parser.add_argument("--dem-zoom", type=int, default=DEFAULT_DEM_ZOOM,
+                        help="Zoomstufe für PMTiles-Höhenquellen (Default 14 ≈ 3 m Pixel, 12,5 cm Höhenraster)")
+    parser.add_argument("--dem-cache-tiles", type=int, default=DEFAULT_TILE_CACHE,
+                        help="Anzahl dekodierter DEM-Kacheln im Speicher (je ~1 MiB, Default 768)")
     parser.add_argument("--out", required=True, type=Path, help="Ziel-CSV")
-    parser.add_argument(
-        "--out-fgb",
-        type=Path,
-        default=None,
-        help=(
-            "Optional: Ziel-Pfad für FlatGeobuf mit Geometrie, OSM-Tags und "
-            "Höhenmetriken (EPSG:4326). Direkt von Tippecanoe lesbar; "
-            "auch in QGIS verwendbar."
-        ),
-    )
-    parser.add_argument(
-        "--resample-m",
-        type=float,
-        default=25.0,
-        help="Maximaler Abstand zwischen Stützpunkten in Metern (Default: 25)",
-    )
-    parser.add_argument(
-        "--simplify-m",
-        type=float,
-        default=0.0,
-        help=(
-            "Optional: Douglas-Peucker-Toleranz in Metern für die Geometrien "
-            "im Geo-Output. Reduziert Stützpunkte und macht WKB kompakter, was "
-            "spaltenweises Lesen in QGIS spürbar beschleunigt. Sinnvolle Werte: "
-            "2-10 m für Straßennetz-Visualisierung. Default 0 = keine Vereinfachung."
-        ),
-    )
-    parser.add_argument(
-        "--target-crs",
-        default="EPSG:25832",
-        help="Metrisches CRS für Längenberechnung (Default: EPSG:25832 / UTM32N)",
-    )
-    parser.add_argument(
-        "--min-length-m",
-        type=float,
-        default=DEFAULT_MIN_LENGTH_M,
-        help=(
-            "Mindestlänge in m für Gradient-Berechnung. Bei kürzeren Ways werden "
-            "alle drei Gradient-Spalten leer ausgegeben (Default: 15)."
-        ),
-    )
-    parser.add_argument(
-        "--smooth-window",
-        type=int,
-        default=DEFAULT_SMOOTH_WINDOW,
-        help=(
-            "Fenstergröße in Samples für Savitzky-Golay-Glättung in "
-            "gradient_smooth_pct. Muss ungerade und ≥3 sein (Default: 5). "
-            "Bei resample-m=25 deckt window=5 ~125m ab."
-        ),
-    )
-    parser.add_argument(
-        "--smooth-polyorder",
-        type=int,
-        default=DEFAULT_SMOOTH_POLYORDER,
-        help="Polynom-Grad für Savitzky-Golay (< smooth-window, Default: 2).",
-    )
-    parser.add_argument(
-        "--steep-flag-threshold",
-        type=float,
-        default=DEFAULT_STEEP_FLAG_PCT,
-        help=(
-            "Über diesem gradient_smooth_pct wird is_implausible_grad=1 gesetzt. "
-            "Der Wert wird NICHT gekappt, nur markiert (Default: 30)."
-        ),
-    )
-    parser.add_argument(
-        "--sample-method",
-        choices=("bilinear", "nearest"),
-        default=DEFAULT_SAMPLE_METHOD,
-        help=(
-            "Höhen-Sampling: 'bilinear' (Default) interpoliert aus 4 Nachbar-"
-            "pixeln und reduziert den DEM-Rausch-Anteil pro Sample-Paar "
-            "typisch um Faktor 2-3. 'nearest' entspricht dem ursprünglichen "
-            "rasterio.sample()-Verhalten (nearest-neighbor)."
-        ),
-    )
+    parser.add_argument("--out-parquet", type=Path, default=None,
+                        help="Optional: GeoParquet mit Geometrie, OSM-Tags und Metriken (streamend geschrieben)")
+    parser.add_argument("--out-fgb", type=Path, default=None,
+                        help="Optional: FlatGeobuf (für QGIS; hält alle Records im Speicher)")
+    parser.add_argument("--resample-m", type=float, default=25.0,
+                        help="Maximaler Abstand zwischen Stützpunkten der klassischen Metriken (Default: 25)")
+    parser.add_argument("--simplify-m", type=float, default=0.0,
+                        help="Douglas-Peucker-Toleranz in Metern für die Geo-Ausgaben (Default 0 = aus)")
+    parser.add_argument("--target-crs", default="EPSG:25832",
+                        help="Metrisches CRS für Längenberechnung (Default: EPSG:25832 / UTM32N)")
+    parser.add_argument("--min-length-m", type=float, default=DEFAULT_MIN_LENGTH_M,
+                        help="Mindestlänge in m für Gradient-Berechnung (Default: 15)")
+    parser.add_argument("--smooth-window", type=int, default=DEFAULT_SMOOTH_WINDOW,
+                        help="Fenster in Samples für Savitzky-Golay in gradient_smooth_pct (Default: 5)")
+    parser.add_argument("--smooth-polyorder", type=int, default=DEFAULT_SMOOTH_POLYORDER,
+                        help="Polynom-Grad für Savitzky-Golay (< smooth-window, Default: 2)")
+    parser.add_argument("--steep-flag-threshold", type=float, default=DEFAULT_STEEP_FLAG_PCT,
+                        help="Über diesem gradient_smooth_pct wird is_implausible_grad=1 gesetzt (Default: 30)")
+    parser.add_argument("--sample-method", choices=("bilinear", "nearest"), default=DEFAULT_SAMPLE_METHOD,
+                        help="Sampling für GeoTIFF-Quellen (PMTiles immer bilinear)")
+    parser.add_argument("--wh-spacing-m", type=float, default=DEFAULT_WH_SPACING_M,
+                        help="Whittaker: Abtastabstand in Metern (Default: 5)")
+    parser.add_argument("--wh-cutoff-m", type=float, default=DEFAULT_WH_CUTOFF_M,
+                        help="Whittaker: Glättungslänge als Grenzwellenlänge in Metern (Default: 80)")
+    parser.add_argument("--wh-bridge-buffer-m", type=float, default=DEFAULT_WH_BRIDGE_BUFFER_M,
+                        help="Whittaker: so viele Meter an Brückenanschlüssen ignorieren (Default: 10)")
+    parser.add_argument("--wh-max-window-m", type=float, default=DEFAULT_WH_MAX_WINDOW_M,
+                        help="Whittaker: Fensterlänge für max_grade_wh_pct (Default: 50)")
+    parser.add_argument("--gain-hysteresis-m", type=float, default=DEFAULT_GAIN_HYSTERESIS_M,
+                        help="Whittaker: Hysterese für elevation_gain/loss_wh_m (Default: 0.5)")
     args = parser.parse_args()
 
     if args.smooth_window < 3 or args.smooth_window % 2 == 0:
@@ -1008,74 +809,132 @@ def main() -> None:
         raise SystemExit("--smooth-polyorder muss kleiner als --smooth-window sein.")
 
     args.pbf = resolve_input_path(args.pbf)
-    args.dem = resolve_input_path(args.dem)
+    dem_spec = resolve_dem_spec(args.dem)
     args.out = resolve_output_path(args.out)
+    if args.out_parquet is not None:
+        args.out_parquet = resolve_output_path(args.out_parquet)
     if args.out_fgb is not None:
         args.out_fgb = resolve_output_path(args.out_fgb)
+        check_fgb_deps()
 
     if not args.pbf.exists():
         raise SystemExit(f"PBF nicht gefunden: {args.pbf}")
-    if not args.dem.exists():
-        raise SystemExit(f"DEM nicht gefunden: {args.dem}")
-
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    if args.out_fgb is not None:
-        args.out_fgb.parent.mkdir(parents=True, exist_ok=True)
-
-    if args.out_fgb is not None:
-        check_fgb_deps()
+    for p in (args.out, args.out_parquet, args.out_fgb):
+        if p is not None:
+            p.parent.mkdir(parents=True, exist_ok=True)
 
     print_welcome_banner()
-    log.info("Öffne DEM %s ...", args.dem)
-    with rasterio.open(args.dem) as dem:
-        dem_crs = dem.crs.to_string() if dem.crs else "EPSG:4326"
-        log.info("DEM-CRS: %s, NoData: %s", dem_crs, dem.nodata)
+    try:
+        dem = open_dem(dem_spec, zoom=args.dem_zoom, sample_method=args.sample_method,
+                       cache_tiles=args.dem_cache_tiles)
+    except FileNotFoundError as exc:
+        raise SystemExit(str(exc)) from exc
+    log.info("Höhenquelle: %s", dem.describe())
 
-        to_metric = Transformer.from_crs("EPSG:4326", args.target_crs, always_xy=True)
-        to_dem = Transformer.from_crs(args.target_crs, dem_crs, always_xy=True)
+    wh_params = WhParams(
+        spacing_m=args.wh_spacing_m,
+        cutoff_m=args.wh_cutoff_m,
+        bridge_buffer_m=args.wh_bridge_buffer_m,
+        max_window_m=args.wh_max_window_m,
+        gain_hysteresis_m=args.gain_hysteresis_m,
+    )
+    to_metric = Transformer.from_crs("EPSG:4326", args.target_crs, always_xy=True)
+    to_dem = Transformer.from_crs(args.target_crs, dem.crs, always_xy=True)
 
-        collect_records = args.out_fgb is not None
-        if collect_records:
-            log.info(
-                "FlatGeobuf-Output aktiviert (%s). Datensätze werden im "
-                "Speicher gehalten.",
-                args.out_fgb,
-            )
+    total_ways, decoupled_endnodes = count_relevant_ways(args.pbf)
+    endnode_arr = np.fromiter(decoupled_endnodes, dtype=np.int64, count=len(decoupled_endnodes))
+    endnode_arr.sort()
 
-        total_ways, decoupled_endnodes = count_relevant_ways(args.pbf)
+    collect_tags = args.out_parquet is not None or args.out_fgb is not None
+    log.info("Lese Geometrien aus %s ...", args.pbf)
+    with tqdm(total=total_ways, desc="Lesen", unit=" ways") as progress:
+        collector = WayCollector(progress, collect_tags)
+        collector.apply_file(str(args.pbf), locations=True)
+    records = collector.records
+    order = spatial_order(records)
 
-        log.info("Streame Ways aus %s ...", args.pbf)
-        with args.out.open("w", newline="", encoding="utf-8") as fh:
-            writer = csv.writer(fh)
-            writer.writerow(CSV_HEADER)
+    pq_writer = None
+    if args.out_parquet is not None:
+        from geo_output import GeoParquetWriter
 
-            with tqdm(total=total_ways, desc="Ways", unit=" ways") as progress:
-                handler = StreamingHandler(
-                    dem=dem,
-                    to_dem=to_dem,
-                    to_metric=to_metric,
-                    resample_m=args.resample_m,
-                    writer=writer,
-                    progress=progress,
-                    collect_geo=collect_records,
+        pq_writer = GeoParquetWriter(args.out_parquet, PARQUET_FIELDS, simplify_m=args.simplify_m)
+    fgb_rows: list[dict] = []
+    fgb_coords: list[np.ndarray] = []
+
+    known: dict[int, list[float]] = defaultdict(list)
+    deferred: list[WayRecord] = []
+
+    def emit(rec: WayRecord, stats: dict, bridge_adjacent: bool) -> None:
+        row = build_row(rec, stats, bridge_adjacent)
+        writer.writerow(csv_cells(row))
+        if pq_writer is not None or args.out_fgb is not None:
+            prow = parquet_row(row, rec.tags)
+            if pq_writer is not None:
+                pq_writer.add(prow, rec.coords)
+            if args.out_fgb is not None:
+                fgb_rows.append(prow)
+                fgb_coords.append(rec.coords)
+
+    with args.out.open("w", newline="", encoding="utf-8") as fh:
+        writer = csv.writer(fh)
+        writer.writerow(CSV_HEADER)
+
+        with tqdm(total=len(records), desc="Rechnen", unit=" ways") as progress:
+            for idx in order:
+                rec = records[idx]
+                if rec.decoupled:
+                    deferred.append(rec)
+                    progress.update(1)
+                    continue
+                drop_first = int(rec.node_ids[0]) in decoupled_endnodes
+                drop_last = int(rec.node_ids[-1]) in decoupled_endnodes
+                query_idx = np.nonzero(np.isin(rec.node_ids, endnode_arr, assume_unique=False))[0] \
+                    if endnode_arr.size else ()
+                stats = compute_way_stats(
+                    rec.coords, dem, to_dem, to_metric, args.resample_m,
                     min_length_m=args.min_length_m,
                     smooth_window=args.smooth_window,
                     smooth_polyorder=args.smooth_polyorder,
                     steep_flag_pct=args.steep_flag_threshold,
-                    sample_method=args.sample_method,
-                    decoupled_endnodes=decoupled_endnodes,
+                    drop_first_height=drop_first,
+                    drop_last_height=drop_last,
+                    wh_params=wh_params,
+                    query_node_idx=query_idx,
                 )
-                handler.apply_file(str(args.pbf), locations=True)
+                for i, h in stats["node_elev"].items():
+                    known[int(rec.node_ids[i])].append(h)
+                emit(rec, stats, drop_first or drop_last)
+                progress.update(1)
 
-        log.info(
-            "Fertig. %d Ways verarbeitet, %d übersprungen. Ergebnis: %s",
-            handler.count,
-            handler.skipped,
-            args.out,
-        )
+        # Brücken/Tunnel: Knotenhöhen interpolieren, dann Kennzahlen ableiten.
+        if deferred:
+            vertex_set = set(decoupled_endnodes)
+            edges = []
+            for rec in deferred:
+                mx, my = to_metric.transform(rec.coords[:, 0], rec.coords[:, 1])
+                cum = np.concatenate(([0.0], np.cumsum(np.hypot(np.diff(mx), np.diff(my)))))
+                edges.extend(split_edges(rec.node_ids, cum, vertex_set))
+            known_mean = {k: float(np.mean(v)) for k, v in known.items()}
+            elev = harmonic_interpolation(edges, known_mean)
+            n_ok = 0
+            for rec in deferred:
+                stats = decoupled_stats(rec, to_metric, elev, vertex_set, args.min_length_m)
+                n_ok += stats["wh"] is not None
+                emit(rec, stats, False)
+            log.info("Brücken/Tunnel/überdeckt: %d Ways, %d davon interpoliert.", len(deferred), n_ok)
 
-        if args.out_fgb is not None:
-            write_flatgeobuf(handler.records, args.out_fgb, simplify_m=args.simplify_m)
+    if pq_writer is not None:
+        pq_writer.close()
+        log.info("GeoParquet geschrieben: %s (%d Zeilen)", args.out_parquet, pq_writer.count)
+    if isinstance(dem, MapterhornDem):
+        log.info("DEM-Kacheln: %s", dem.stats)
+    log.info(
+        "Fertig. %d Ways verarbeitet, %d übersprungen. Ergebnis: %s",
+        len(records), collector.skipped, args.out,
+    )
+    if args.out_fgb is not None:
+        write_flatgeobuf(fgb_rows, fgb_coords, args.out_fgb, simplify_m=args.simplify_m)
+    dem.close()
 
 
 if __name__ == "__main__":

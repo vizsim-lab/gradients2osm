@@ -1,17 +1,24 @@
 #!/usr/bin/env bash
-# Build a PMTiles archive from a gradients FlatGeobuf so the viz can serve
-# vector tiles directly from disk (or any static host) without a tile server.
+# Baut aus einer GeoParquet- oder FlatGeobuf-Datei von way_gradients.py ein
+# PMTiles-Archiv mit MapLibre Tiles (MLT) – in einem Schritt mit manby
+# (Rust-Nachbau von tippecanoe, gleiche Optionen, schreibt MLT direkt).
 #
 # Usage:
-#   ./build_pmtiles.sh ../../output/berlin_gradients_20_neu3.fgb
-#   ./build_pmtiles.sh ../../output/berlin_gradients_20_neu3.fgb berlin
+#   ./build_pmtiles.sh ../../output/berlin_gradients.parquet
+#   ./build_pmtiles.sh ../../output/berlin_gradients.parquet berlin_v03
 #
-# Requires: tippecanoe on PATH (>= 2.x with FlatGeobuf input support).
+# Ausgabe: viz/data/<name>.mlt.pmtiles (bzw. <name>.pmtiles mit TILE_FORMAT=mvt)
+#
+# Umgebungsvariablen:
+#   TILE_FORMAT   mlt (Default) oder mvt
+#   OUT_DIR       Zielordner (Default: viz/data)
+#
+# Voraussetzung: uv. manby ist Projekt-Abhängigkeit und läuft über `uv run`.
 
 set -euo pipefail
 
 if [[ $# -lt 1 ]]; then
-  echo "usage: $0 <input.fgb> [name]" >&2
+  echo "usage: $0 <input.parquet|input.fgb> [name]" >&2
   exit 1
 fi
 
@@ -22,46 +29,42 @@ if [[ ! -f "$INPUT" ]]; then
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-DATA_DIR="$(cd "$SCRIPT_DIR/.." && pwd)/data"
-mkdir -p "$DATA_DIR"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
+OUT_DIR="${OUT_DIR:-$REPO_ROOT/viz/data}"
+mkdir -p "$OUT_DIR"
 
-BASENAME="${2:-$(basename "$INPUT" .fgb)}"
-PMTILES="$DATA_DIR/$BASENAME.pmtiles"
+FORMAT="${TILE_FORMAT:-mlt}"
+case "$FORMAT" in
+  mlt) SUFFIX=".mlt.pmtiles" ;;
+  mvt) SUFFIX=".pmtiles" ;;
+  *) echo "TILE_FORMAT muss mlt oder mvt sein" >&2; exit 1 ;;
+esac
 
-echo ">> tippecanoe -> $PMTILES"
-# Density per zoom is steered solely by the highway-class filter in -j.
-# -x tags_json drops the large free-form-tag blob; the viz only uses the
-# structured columns for hover stats. (-X with capital X would exclude
-# ALL attributes — easy to confuse, hence the comment.)
-# --coalesce-densest-as-needed is intentionally NOT used: it would merge
-# multiple ways into one MultiLineString and break per-way hover identity.
-#
-# Zoom plan:
-#   z6-7   : motorway, trunk, primary  (Autobahnen, Schnellstraßen, Hauptstraßen)
+BASENAME="${2:-$(basename "${INPUT%.*}")}"
+PMTILES="$OUT_DIR/$BASENAME$SUFFIX"
+
+echo ">> manby ($FORMAT) -> $PMTILES"
+# Dichte pro Zoom steuert allein der highway-Filter in -j:
+#   z6-7   : motorway, trunk, primary
 #   z8-10  : + secondary, tertiary
 #   z11-12 : + residential, unclassified, living_street, pedestrian, cycleway
-#   z13    : alles außer den ausgeschlossenen highway-Klassen (max-zoom,
-#            wird im Viewer überzoomt; ersetzt das frühere max=14 +
-#            base=13 für deutlich kompaktere Tiles bei minimal weniger
-#            Detail in der höchsten Zoomstufe).
-#
-# MLT-Tauglichkeit (siehe MLT.md):
-#   --single-precision + -T <numeric-col>:float  -> einheitliche
-#     Float-Repräsentation in den Tiles, damit der mlt-encode.jar nicht
-#     an gemischten INT_32/FLOAT/DOUBLE-Werten scheitert.
-#   -T osm_id:string, -T n_samples:int, -T is_implausible_grad:bool
-#     -> verhindert das "Mixed"-Field-Type-Problem in vector_layers.
-tippecanoe \
+#   z13    : alles außer den ausgeschlossenen Klassen (max-zoom, wird überzoomt)
+# -x tags_json: der Freitext-Tag-Blob bleibt draußen.
+# --coalesce-densest-as-needed absichtlich NICHT: würde Ways zusammenlegen und
+#   die Hover-Identität pro Way zerstören.
+# -T: einheitliche Typen je Spalte (osm_id als String, weil die Viz so filtert).
+uv run --project "$REPO_ROOT" manby \
   -o "$PMTILES" \
   --force \
+  --tile-format="$FORMAT" \
   --layer=ways \
   --minimum-zoom=6 \
   --maximum-zoom=13 \
   --base-zoom=12 \
   --no-tile-size-limit \
   --no-feature-limit \
-  --read-parallel \
   --single-precision \
+  -q \
   -x tags_json \
   -T length_m:float \
   -T elevation_gain_m:float -T elevation_loss_m:float \
@@ -70,11 +73,13 @@ tippecanoe \
   -T slope_2_bwd_pct:float -T slope_2_fwd_pct:float \
   -T slope_3_bwd_pct:float -T slope_3_fwd_pct:float \
   -T slope_4_bwd_pct:float -T slope_4_fwd_pct:float \
+  -T gradient_wh_pct:float -T grade_wh_net_pct:float -T max_grade_wh_pct:float \
+  -T elevation_gain_wh_m:float -T elevation_loss_wh_m:float -T noise_rms_m:float \
   -T osm_id:string \
   -T n_samples:int \
-  -T is_implausible_grad:bool \
+  -T is_implausible_grad:bool -T is_bridge_or_tunnel:bool -T is_bridge_adjacent:bool \
   -j '{"ways":["all",["!in","highway","service","footway","path","steps","bridleway","corridor","construction","proposed"],["any",[">=","$zoom",13],["all",[">=","$zoom",11],["in","highway","motorway","trunk","primary","secondary","tertiary","residential","unclassified","living_street","pedestrian","cycleway"]],["all",[">=","$zoom",8],["in","highway","motorway","trunk","primary","secondary","tertiary"]],["in","highway","motorway","trunk","primary"]]]}' \
   "$INPUT"
 
 echo ">> done: $PMTILES"
-ls -lh "$PMTILES"
+uv run --project "$REPO_ROOT" manby stats "$PMTILES" | head -n 1
