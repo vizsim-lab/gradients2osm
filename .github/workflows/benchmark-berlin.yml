@@ -8,9 +8,17 @@ name: Benchmark Berlin
 #
 # Optional: Repository-Variable SONNY_DTM_URL (GeoTIFF, z. B. ein Berlin-Ausschnitt
 # im B2-Bucket) für den Vergleich mit dem bisherigen Höhenmodell.
+#
+# Gegenprobe (manuell anhaken oder Label "gegenprobe" am PR): rechnet z14 noch
+# einmal mit einem einzigen Prozess und prüft, dass das Ergebnis bitgleich ist.
 
 on:
   workflow_dispatch:
+    inputs:
+      gegenprobe:
+        description: "z14 zusätzlich mit einem Prozess rechnen und vergleichen"
+        type: boolean
+        default: false
   pull_request:
     types: [labeled, synchronize]
 
@@ -60,16 +68,37 @@ jobs:
 
       - name: Varianten rechnen
         run: |
+          echo "| Lauf | Prozesse | Sekunden |" > output/zeiten.md
+          echo "|---|---|---|" >> output/zeiten.md
           variant() {
             name=$1; shift
+            start=$SECONDS
             uv run python way_gradients.py --pbf input/highways.osm.pbf --target-crs EPSG:25833 \
               --out "output/$name.csv" --out-parquet "output/$name.parquet" "$@"
+            echo "| $name | $(nproc) | $((SECONDS - start)) |" >> output/zeiten.md
+            echo "::notice title=$name::$((SECONDS - start)) s mit $(nproc) Prozessen"
           }
           variant z14_ohne_netz --dem mapterhorn:input/dem14 --dem-zoom 14 \
             --wh-anchor-max-len-m 0 --wh-approach-max-len-m 0 --wh-approach-layer-max-len-m 0
           variant z14           --dem mapterhorn:input/dem14 --dem-zoom 14
           variant z15           --dem mapterhorn:input/dem15 --dem-zoom 15
           echo "::notice title=Varianten::3 Läufe über $(($(wc -l < output/z14.csv) - 1)) Ways in ${SECONDS} s"
+
+      - name: Gegenprobe mit einem Prozess (optional)
+        if: ${{ inputs.gegenprobe || contains(github.event.pull_request.labels.*.name, 'gegenprobe') }}
+        run: |
+          start=$SECONDS
+          uv run python way_gradients.py --pbf input/highways.osm.pbf --target-crs EPSG:25833 \
+            --dem mapterhorn:input/dem14 --dem-zoom 14 --workers 1 \
+            --out output/z14_seriell.csv --out-parquet output/z14_seriell.parquet
+          echo "| z14 (Gegenprobe) | 1 | $((SECONDS - start)) |" >> output/zeiten.md
+          if cmp -s output/z14.csv output/z14_seriell.csv; then
+            echo "::notice title=Gegenprobe::z14 mit einem Prozess ist bitgleich zum parallelen Lauf"
+            echo "Gegenprobe: z14 mit einem Prozess ist **bitgleich** zum parallelen Lauf." >> output/zeiten.md
+          else
+            echo "::error title=Gegenprobe::z14 mit einem Prozess weicht vom parallelen Lauf ab"
+            exit 1
+          fi
 
       - name: Sonny-DTM (optional)
         if: ${{ vars.SONNY_DTM_URL != '' }}
@@ -93,6 +122,10 @@ jobs:
             cat output/vergleich.md
             echo
             cat output/ausreisser.md
+            echo
+            echo "### Rechenzeit"
+            echo
+            cat output/zeiten.md
             echo
             echo "<sub>Lauf: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID} · Commit ${GITHUB_SHA::7}</sub>"
           } > output/benchmark.md
