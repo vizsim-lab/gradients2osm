@@ -17,6 +17,9 @@ data/processed/
 *.gpkg
 *.csv
 viz/data/*.pmtiles
+*.pmtiles
+*.parquet
+input/dem*/
 viz/preprocessing/vendor/
 
 
