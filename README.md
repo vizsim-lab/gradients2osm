@@ -98,7 +98,8 @@ Allein die Rundung erzeugt auf z13 bei 10 m Abstand rund 1 % Steigungsrauschen, 
 | `--pbf` | *required* | Eingabe-OSM-PBF (vorher mit `osmium tags-filter … w/highway` filtern). |
 | `--dem` | *required* | Höhenquelle, siehe oben. |
 | `--dem-zoom` | `14` | Zoomstufe für PMTiles-Quellen. |
-| `--dem-cache-tiles` | `768` | Dekodierte DEM-Kacheln im Speicher (je ~1 MiB). |
+| `--dem-cache-tiles` | `768` | Dekodierte DEM-Kacheln im Speicher, pro Prozess (je ~1 MiB). |
+| `--workers` | `0` | Prozesse fürs Rechnen; `0` = alle verfügbaren Kerne, `1` = alles im eigenen Prozess. |
 | `--out` | *required* | Ziel-CSV. |
 | `--out-parquet` | — | GeoParquet (WKB, GeoParquet 1.1), streamend geschrieben; liest manby direkt. |
 | `--out-fgb` | — | FlatGeobuf für QGIS (hält alle Records im Speicher). |
@@ -172,6 +173,8 @@ Das DEM zeigt dort das Gelände unter bzw. über dem Bauwerk. Die klassischen Sp
 ### Verarbeitung
 
 Pass 1 zählt die Ways und sammelt die Endknoten entkoppelter Ways, Pass 2 sammelt die Geometrien. Danach werden die Ways in räumlicher Reihenfolge (Morton-Ordnung der z14-Kachel) berechnet, damit der Kachel-Cache der PMTiles-Quelle trifft, und zum Schluss die Brücken/Tunnel. Die Geometrien liegen dafür im Speicher; für ein großes Bundesland sind das wenige GB.
+
+Das Rechnen pro Way und das Verankern kurzer Ways verteilt `--workers` auf mehrere Prozesse. Jeder bekommt zusammenhängende Stücke der räumlichen Reihenfolge (etwa acht je Prozess) und öffnet die Höhenquelle selbst, dekodiert also nur die Kacheln seiner Stücke. Die Ergebnisse kommen in der ursprünglichen Reihenfolge zurück; Knotenkonsens, Brücken-Interpolation und das Schreiben laufen im Hauptprozess. Das Ergebnis ist bitgleich zum Lauf mit `--workers 1` (Test `tests/test_parallel.py`; im Benchmark per Label `gegenprobe`). Den meisten Speicher braucht der Kachel-Cache: bis zu `--dem-cache-tiles` MiB je Prozess.
 
 ## Kacheln für die Viz
 

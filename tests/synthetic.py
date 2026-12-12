@@ -289,3 +289,57 @@ def make_pbf_uncert(path: Path) -> dict[str, int]:
         for i, refs, tags in ways:
             w.add_way(mutable.Way(id=i, nodes=refs, tags=tags, version=1))
     return {"wall": 201, "control": 202, "long": 203}
+
+
+def make_pbf_grid(path: Path, bbox=(13.388, 52.486, 13.402, 52.494), block_m: float = 40.0,
+                  node_step_m: float = 15.0, bridge_share: float = 0.03, seed: int = 1) -> int:
+    """
+    Straßengitter (Nord-Süd und Ost-West alle block_m Meter), in Ways von 1–3
+    Blöcken zerlegt; ein Teil davon als Brücke. Gibt die Zahl der Ways zurück.
+    """
+    import osmium
+    from osmium.osm import mutable
+
+    rng = np.random.default_rng(seed)
+    lons = np.arange(bbox[0], bbox[2], block_m / M_PER_DEG_LON)
+    lats = np.arange(bbox[1], bbox[3], block_m / M_PER_DEG_LAT)
+    node_at: dict[tuple[float, float], int] = {}
+    nodes: list[tuple[int, float, float]] = []
+    ways: list[tuple[int, list[int], dict]] = []
+    sub = max(1, int(round(block_m / node_step_m)))
+    classes = ["residential", "residential", "tertiary", "secondary", "service"]
+
+    def node(lon, lat):
+        key = (round(float(lon), 7), round(float(lat), 7))
+        if key not in node_at:
+            node_at[key] = 20_000 + len(node_at)
+            nodes.append((node_at[key], key[0], key[1]))
+        return node_at[key]
+
+    def lines(fixed, axis, along):
+        i = 0
+        while i < len(axis) - 1:
+            j = min(i + int(rng.integers(1, 4)), len(axis) - 1)
+            pts = [axis[a] + (axis[a + 1] - axis[a]) * t / sub for a in range(i, j) for t in range(sub)]
+            pts.append(axis[j])
+            tags = {"highway": classes[int(rng.integers(len(classes)))]}
+            if rng.random() < bridge_share:
+                tags["bridge"] = "yes"
+                tags["layer"] = "1"
+            refs = [node(fixed, v) if along == "lat" else node(v, fixed) for v in pts]
+            ways.append((2_000_000 + len(ways), refs, tags))
+            i = j
+
+    for la in lats:
+        lines(la, lons, "lon")
+    for lo in lons:
+        lines(lo, lats, "lat")
+
+    if path.exists():
+        path.unlink()
+    with osmium.SimpleWriter(str(path)) as w:
+        for i, lo, la in sorted(nodes):
+            w.add_node(mutable.Node(id=i, location=(lo, la), version=1))
+        for i, refs, tags in ways:
+            w.add_way(mutable.Way(id=i, nodes=refs, tags=tags, version=1))
+    return len(ways)

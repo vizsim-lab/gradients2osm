@@ -29,6 +29,11 @@ sammelt die Geometrien, danach werden die Ways räumlich sortiert berechnet
 Brücken/Tunnel interpoliert. Ausgabe: CSV, optional GeoParquet (streamend)
 und FlatGeobuf (im Speicher gesammelt).
 
+Das Rechnen pro Way (Abtasten, Glätten, Kennzahlen) und das Verankern kurzer
+Ways verteilt --workers auf mehrere Prozesse, in räumlich zusammenhängenden
+Blöcken. Die Ergebnisse kommen in der ursprünglichen Reihenfolge zurück und
+sind bitgleich zum Lauf mit einem Prozess.
+
 Aufruf (Mapterhorn, z14):
     uv run python way_gradients.py \
         --pbf input/berlin-highways.osm.pbf \
@@ -47,10 +52,14 @@ from __future__ import annotations
 
 import argparse
 import csv
+import itertools
 import json
 import logging
 import math
-from collections import defaultdict
+import multiprocessing
+import os
+from collections import defaultdict, deque
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -836,6 +845,174 @@ def decoupled_stats(
 
 
 # ---------------------------------------------------------------------------
+# Rechnen: im eigenen Prozess oder in Worker-Prozessen
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class CalcSettings:
+    """Alles, was ein Prozess zum Rechnen braucht (wird an die Worker gepickelt)."""
+
+    dem_spec: str
+    dem_zoom: int
+    sample_method: str
+    cache_tiles: int
+    target_crs: str
+    resample_m: float
+    min_length_m: float
+    smooth_window: int
+    smooth_polyorder: int
+    steep_flag_pct: float
+    wh: WhParams
+
+
+class CalcContext:
+    """Höhenquelle und Transformer eines Prozesses."""
+
+    def __init__(self, settings: CalcSettings, dem=None) -> None:
+        self.s = settings
+        self.dem = dem if dem is not None else open_dem(
+            settings.dem_spec, zoom=settings.dem_zoom, sample_method=settings.sample_method,
+            cache_tiles=settings.cache_tiles,
+        )
+        self.to_metric = Transformer.from_crs("EPSG:4326", settings.target_crs, always_xy=True)
+        self.to_dem = Transformer.from_crs(settings.target_crs, self.dem.crs, always_xy=True)
+
+    def dem_stats(self) -> dict:
+        return dict(getattr(self.dem, "stats", {}) or {})
+
+
+_CTX: CalcContext | None = None
+
+
+def _init_worker(settings: CalcSettings) -> None:
+    global _CTX
+    _CTX = CalcContext(settings)
+
+
+@dataclass(slots=True)
+class WayTask:
+    """Ein normaler Way für Pass A – nur das, was der Worker braucht."""
+
+    coords: np.ndarray
+    layer: int
+    drop_first: bool
+    drop_last: bool
+    mask_first: float
+    mask_last: float
+    query_idx: list[int]
+
+
+def classify_way(stats: dict, task: WayTask, wh: WhParams) -> tuple[str, bool]:
+    """
+    Wie geht es nach Pass A weiter? "approach" (kurze Brückenzufahrt: wie das
+    Bauwerk interpolieren), "short" (in Pass B verankern) oder "done".
+    """
+    is_adjacent = task.drop_first or task.drop_last or task.mask_first > 0 or task.mask_last > 0
+    length = stats["length_m"]
+    if is_adjacent and (
+        length < wh.approach_max_len_m
+        or (task.layer > 0 and length < wh.approach_layer_max_len_m)
+    ):
+        return "approach", is_adjacent
+    if wh.anchor_max_len_m > 0 and stats["wh_raw"] is not None and length < wh.anchor_max_len_m:
+        return "short", is_adjacent
+    return "done", is_adjacent
+
+
+def pass_a_chunk(tasks: list[WayTask]) -> tuple[list[tuple[str, bool, dict]], dict]:
+    """Pass A für einen Block: Kennzahlen je Way plus DEM-Statistik des Blocks."""
+    ctx = _CTX
+    s = ctx.s
+    before = ctx.dem_stats()
+    out = []
+    for t in tasks:
+        stats = compute_way_stats(
+            t.coords, ctx.dem, ctx.to_dem, ctx.to_metric, s.resample_m,
+            min_length_m=s.min_length_m,
+            smooth_window=s.smooth_window,
+            smooth_polyorder=s.smooth_polyorder,
+            steep_flag_pct=s.steep_flag_pct,
+            drop_first_height=t.drop_first,
+            drop_last_height=t.drop_last,
+            wh_params=s.wh,
+            query_node_idx=t.query_idx,
+            wh_mask_first_m=t.mask_first,
+            wh_mask_last_m=t.mask_last,
+        )
+        kind, is_adjacent = classify_way(stats, t, s.wh)
+        if kind != "short":
+            stats["wh_raw"] = None
+        if stats["wh"] is not None:
+            stats["wh"].pop("z", None)  # nur für node_elev gebraucht
+        out.append((kind, is_adjacent, stats))
+    after = ctx.dem_stats()
+    return out, {k: v - before.get(k, 0) for k, v in after.items()}
+
+
+def pass_b_chunk(items: list[tuple[dict, list, float]]) -> list[dict | None]:
+    """Pass B für einen Block: Profile mit den Nachbarhöhen als Anker neu glätten."""
+    wh = _CTX.s.wh
+    out = []
+    for raw, anchors, length in items:
+        y, w = apply_anchors(raw["h"], raw["w"], raw["s"], anchors)
+        m = wh_profile_metrics(y, w, raw["step"], length, wh)
+        if m is not None:
+            m.pop("z", None)
+        out.append(m)
+    return out
+
+
+class Runner:
+    """Verteilt Blöcke auf Worker-Prozesse; mit einem Worker rechnet der eigene Prozess."""
+
+    def __init__(self, settings: CalcSettings, workers: int, dem=None) -> None:
+        global _CTX
+        self.workers = max(1, int(workers))
+        self.pool = None
+        if self.workers == 1:
+            _CTX = CalcContext(settings, dem=dem)
+        else:
+            # spawn statt fork: das PBF-Lesen hinterlässt Threads (libosmium),
+            # und spawn verhält sich auf allen Plattformen gleich.
+            self.pool = ProcessPoolExecutor(
+                max_workers=self.workers,
+                mp_context=multiprocessing.get_context("spawn"),
+                initializer=_init_worker,
+                initargs=(settings,),
+            )
+
+    def imap(self, fn, chunks):
+        """Wie map(), Ergebnisse in Eingabereihenfolge; höchstens 2 Blöcke je Worker unterwegs."""
+        if self.pool is None:
+            yield from map(fn, chunks)
+            return
+        it = iter(chunks)
+        pending = deque(self.pool.submit(fn, c) for c in itertools.islice(it, 2 * self.workers))
+        while pending:
+            result = pending.popleft().result()
+            nxt = next(it, None)
+            if nxt is not None:
+                pending.append(self.pool.submit(fn, nxt))
+            yield result
+
+    def close(self, cancel: bool = False) -> None:
+        if self.pool is not None:
+            self.pool.shutdown(wait=True, cancel_futures=cancel)
+            self.pool = None
+
+
+def default_workers() -> int:
+    count = os.process_cpu_count() if hasattr(os, "process_cpu_count") else os.cpu_count()
+    return max(1, count or 1)
+
+
+def chunked(seq: list, size: int):
+    for start in range(0, len(seq), size):
+        yield seq[start:start + size]
+
+
+# ---------------------------------------------------------------------------
 # main
 # ---------------------------------------------------------------------------
 
@@ -851,7 +1028,9 @@ def main() -> None:
     parser.add_argument("--dem-zoom", type=int, default=DEFAULT_DEM_ZOOM,
                         help="Zoomstufe für PMTiles-Höhenquellen (Default 14 ≈ 3 m Pixel, 12,5 cm Höhenraster)")
     parser.add_argument("--dem-cache-tiles", type=int, default=DEFAULT_TILE_CACHE,
-                        help="Anzahl dekodierter DEM-Kacheln im Speicher (je ~1 MiB, Default 768)")
+                        help="Anzahl dekodierter DEM-Kacheln im Speicher, pro Prozess (je ~1 MiB, Default 768)")
+    parser.add_argument("--workers", type=int, default=0,
+                        help="Prozesse fürs Rechnen (Default 0 = alle verfügbaren Kerne, 1 = ohne Worker)")
     parser.add_argument("--out", required=True, type=Path, help="Ziel-CSV")
     parser.add_argument("--out-parquet", type=Path, default=None,
                         help="Optional: GeoParquet mit Geometrie, OSM-Tags und Metriken (streamend geschrieben)")
@@ -951,7 +1130,20 @@ def main() -> None:
         uncert_dem_sigma_m=args.uncert_dem_sigma_m,
     )
     to_metric = Transformer.from_crs("EPSG:4326", args.target_crs, always_xy=True)
-    to_dem = Transformer.from_crs(args.target_crs, dem.crs, always_xy=True)
+    settings = CalcSettings(
+        dem_spec=dem_spec,
+        dem_zoom=args.dem_zoom,
+        sample_method=args.sample_method,
+        cache_tiles=args.dem_cache_tiles,
+        target_crs=args.target_crs,
+        resample_m=args.resample_m,
+        min_length_m=args.min_length_m,
+        smooth_window=args.smooth_window,
+        smooth_polyorder=args.smooth_polyorder,
+        steep_flag_pct=args.steep_flag_threshold,
+        wh=wh_params,
+    )
+    workers = args.workers if args.workers > 0 else default_workers()
 
     total_ways, decoupled_endnodes = count_relevant_ways(args.pbf)
 
@@ -992,20 +1184,50 @@ def main() -> None:
         sx, sy = to_metric.transform(pts[:, 0], pts[:, 1])
         struct_tree = cKDTree(np.column_stack([sx, sy]))
 
-    def end_masks(rec: WayRecord) -> tuple[float, float]:
-        buf = wh_params.bridge_buffer_m
-        if struct_tree is None or buf <= 0:
-            return 0.0, 0.0
-        ex, ey = to_metric.transform(rec.coords[[0, -1], 0], rec.coords[[0, -1], 1])
+    # Reihenfolge: normale Ways räumlich sortiert für Pass A; entkoppelte
+    # (Brücken/Tunnel) warten auf die Interpolation am Schluss.
+    normal_idx = [int(i) for i in order if not records[i].decoupled]
+    deferred: list[WayRecord] = [records[i] for i in order if records[i].decoupled]
+
+    # Brückenpuffer nach Abstand: für alle Way-Enden auf einmal
+    buf = wh_params.bridge_buffer_m
+    end_mask = np.zeros((len(normal_idx), 2))
+    if struct_tree is not None and buf > 0 and normal_idx:
+        ends = np.concatenate([records[i].coords[[0, -1]] for i in normal_idx])
+        ex, ey = to_metric.transform(ends[:, 0], ends[:, 1])
         d, _ = struct_tree.query(np.column_stack([ex, ey]))
-        return max(0.0, buf - float(d[0])), max(0.0, buf - float(d[1]))
+        end_mask = np.maximum(0.0, buf - np.asarray(d, dtype=float).reshape(-1, 2))
+
+    def way_task(k: int) -> WayTask:
+        rec = records[normal_idx[k]]
+        return WayTask(
+            coords=rec.coords,
+            layer=rec.layer,
+            drop_first=int(rec.node_ids[0]) in decoupled_endnodes,
+            drop_last=int(rec.node_ids[-1]) in decoupled_endnodes,
+            mask_first=float(end_mask[k, 0]),
+            mask_last=float(end_mask[k, 1]),
+            query_idx=[i for i, n in enumerate(rec.node_ids.tolist()) if n in query_nodes],
+        )
+
+    def task_chunks(size: int):
+        for start in range(0, len(normal_idx), size):
+            yield [way_task(k) for k in range(start, min(start + size, len(normal_idx)))]
+
+    # Blöcke: zusammenhängende Stücke der räumlichen Reihenfolge, damit jeder
+    # Worker nur einen Teil der DEM-Kacheln dekodiert; ~8 Blöcke je Worker.
+    if workers > 1:
+        block = max(200, min(20_000, math.ceil(len(normal_idx) / (workers * 8))))
+    else:
+        block = 2_000
+    log.info("Rechne mit %d %s, Blöcke à %d Ways.", workers, "Prozessen" if workers > 1 else "Prozess", block)
 
     node_sum_r: dict[int, float] = defaultdict(float)
     node_sum_rh: dict[int, float] = defaultdict(float)
-    deferred: list[WayRecord] = []
     approaches: list[tuple[WayRecord, dict]] = []
     short_ways: list[tuple[WayRecord, dict, bool]] = []
     anchor_on = wh_params.anchor_max_len_m > 0
+    dem_stats: dict[str, int] = defaultdict(int)
 
     def emit(rec: WayRecord, stats: dict, bridge_adjacent: bool) -> None:
         row = build_row(rec, stats, bridge_adjacent)
@@ -1018,139 +1240,134 @@ def main() -> None:
                 fgb_rows.append(prow)
                 fgb_coords.append(rec.coords)
 
-    with args.out.open("w", newline="", encoding="utf-8") as fh:
-        writer = csv.writer(fh)
-        writer.writerow(CSV_HEADER)
+    runner = Runner(settings, workers, dem=dem)
+    try:
+        with args.out.open("w", newline="", encoding="utf-8") as fh:
+            writer = csv.writer(fh)
+            writer.writerow(CSV_HEADER)
 
-        # Pass A: alle normalen Ways; Höhen an Kreuzungen sammeln
-        with tqdm(total=len(records), desc="Rechnen", unit=" ways") as progress:
-            for idx in order:
-                rec = records[idx]
-                if rec.decoupled:
-                    deferred.append(rec)
-                    progress.update(1)
-                    continue
-                drop_first = int(rec.node_ids[0]) in decoupled_endnodes
-                drop_last = int(rec.node_ids[-1]) in decoupled_endnodes
-                mask_first, mask_last = end_masks(rec)
-                query_idx = [i for i, n in enumerate(rec.node_ids.tolist()) if n in query_nodes]
-                stats = compute_way_stats(
-                    rec.coords, dem, to_dem, to_metric, args.resample_m,
-                    min_length_m=args.min_length_m,
-                    smooth_window=args.smooth_window,
-                    smooth_polyorder=args.smooth_polyorder,
-                    steep_flag_pct=args.steep_flag_threshold,
-                    drop_first_height=drop_first,
-                    drop_last_height=drop_last,
-                    wh_params=wh_params,
-                    query_node_idx=query_idx,
-                    wh_mask_first_m=mask_first,
-                    wh_mask_last_m=mask_last,
-                )
-                is_adjacent = drop_first or drop_last or mask_first > 0 or mask_last > 0
-                length = stats["length_m"]
-                if is_adjacent and (
-                    length < wh_params.approach_max_len_m
-                    or (rec.layer > 0 and length < wh_params.approach_layer_max_len_m)
-                ):
-                    # Kurze bzw. aufgeständerte Zufahrt einer Brücke/eines Tunnels:
-                    # eigenes Profil ist vom Bauwerk verfälscht → wie das Bauwerk
-                    # zwischen verlässlichen Knoten interpolieren.
-                    stats["wh_raw"] = None
-                    approaches.append((rec, stats))
-                    progress.update(1)
-                    continue
-                for i, (h, r, _s) in stats["node_elev"].items():
+            # Pass A: alle normalen Ways; Höhen an Kreuzungen sammeln
+            with tqdm(total=len(records), desc="Rechnen", unit=" ways") as progress:
+                progress.update(len(deferred))
+                pos = 0
+                for results, block_stats in runner.imap(pass_a_chunk, task_chunks(block)):
+                    for key, value in block_stats.items():
+                        dem_stats[key] += value
+                    for kind, is_adjacent, stats in results:
+                        rec = records[normal_idx[pos]]
+                        pos += 1
+                        if kind == "approach":
+                            # Kurze bzw. aufgeständerte Zufahrt einer Brücke/eines Tunnels:
+                            # eigenes Profil ist vom Bauwerk verfälscht → wie das Bauwerk
+                            # zwischen verlässlichen Knoten interpolieren.
+                            approaches.append((rec, stats))
+                            continue
+                        for i, (h, r, _s) in stats["node_elev"].items():
+                            n = int(rec.node_ids[i])
+                            node_sum_r[n] += r
+                            node_sum_rh[n] += r * h
+                        if kind == "short":
+                            short_ways.append((rec, stats, is_adjacent))
+                        else:
+                            emit(rec, stats, is_adjacent)
+                    progress.update(len(results))
+
+            # Pass B: kurze Ways an den Höhen der Nachbarn verankern
+            n_anchored = 0
+            jobs = []
+            for rec, stats, is_adjacent in short_ways:
+                anchors = []
+                for i, (h_own, r_own, s_n) in stats["node_elev"].items():
                     n = int(rec.node_ids[i])
-                    node_sum_r[n] += r
-                    node_sum_rh[n] += r * h
-                if anchor_on and stats["wh_raw"] is not None and length < wh_params.anchor_max_len_m:
-                    short_ways.append((rec, stats, is_adjacent))
-                else:
+                    if n not in junction_nodes:
+                        continue
+                    r_other = node_sum_r[n] - r_own
+                    if r_other < wh_params.anchor_min_support:
+                        continue
+                    h_other = (node_sum_rh[n] - r_own * h_own) / r_other
+                    anchors.append((s_n, h_other, min(wh_params.anchor_gain * r_other, wh_params.anchor_max_weight)))
+                job = (stats["wh_raw"], anchors, stats["length_m"]) if anchors and stats["wh"] is not None else None
+                jobs.append(job)
+            short_block = max(500, math.ceil(len(short_ways) / (workers * 4))) if workers > 1 else 5_000
+            done = 0
+            blocks = list(chunked(list(range(len(short_ways))), short_block))
+            payloads = ([jobs[k] for k in ks if jobs[k] is not None] for ks in blocks)
+            for ks, results in zip(blocks, runner.imap(pass_b_chunk, payloads)):
+                res = iter(results)
+                for k in ks:
+                    rec, stats, is_adjacent = short_ways[k]
+                    if jobs[k] is not None:
+                        anchored = next(res)
+                        if anchored is not None:
+                            anchored["noise_rms_m"] = stats["wh"]["noise_rms_m"]
+                            stats["wh"] = anchored
+                            stats["anchored"] = True
+                            n_anchored += 1
                     stats["wh_raw"] = None
                     emit(rec, stats, is_adjacent)
-                progress.update(1)
+                    done += 1
+            short_ways.clear()
+            if anchor_on:
+                log.info("Netzkontext: %d von %d kurzen Ways an Nachbarhöhen verankert.",
+                         n_anchored, done)
 
-        # Pass B: kurze Ways an den Höhen der Nachbarn verankern
-        n_anchored = 0
-        for rec, stats, is_adjacent in short_ways:
-            anchors = []
-            for i, (h_own, r_own, s_n) in stats["node_elev"].items():
-                n = int(rec.node_ids[i])
-                if n not in junction_nodes:
-                    continue
-                r_other = node_sum_r[n] - r_own
-                if r_other < wh_params.anchor_min_support:
-                    continue
-                h_other = (node_sum_rh[n] - r_own * h_own) / r_other
-                anchors.append((s_n, h_other, min(wh_params.anchor_gain * r_other, wh_params.anchor_max_weight)))
-            if anchors and stats["wh"] is not None:
-                raw = stats["wh_raw"]
-                y, w = apply_anchors(raw["h"], raw["w"], raw["s"], anchors)
-                anchored = wh_profile_metrics(y, w, raw["step"], stats["length_m"], wh_params)
-                if anchored is not None:
-                    anchored["noise_rms_m"] = stats["wh"]["noise_rms_m"]
-                    stats["wh"] = anchored
-                    stats["anchored"] = True
-                    n_anchored += 1
-            stats["wh_raw"] = None
-            emit(rec, stats, is_adjacent)
-        if anchor_on:
-            log.info("Netzkontext: %d von %d kurzen Ways an Nachbarhöhen verankert.",
-                     n_anchored, len(short_ways))
+            # Brücken/Tunnel und ihre kurzen Zufahrten: Knotenhöhen zwischen
+            # verlässlichen Knoten interpolieren, dann Kennzahlen ableiten.
+            if deferred or approaches:
+                vertex_set = set(decoupled_endnodes)
+                for rec, _ in approaches:
+                    vertex_set.update((int(rec.node_ids[0]), int(rec.node_ids[-1])))
+                edges = []
+                for rec in [*deferred, *(r for r, _ in approaches)]:
+                    mx, my = to_metric.transform(rec.coords[:, 0], rec.coords[:, 1])
+                    cum = np.concatenate(([0.0], np.cumsum(np.hypot(np.diff(mx), np.diff(my)))))
+                    edges.extend(split_edges(rec.node_ids, cum, vertex_set))
+                known = {n: node_sum_rh[n] / node_sum_r[n] for n in vertex_set if node_sum_r.get(n, 0) > 0}
+                elev = harmonic_interpolation(edges, known)
+                n_ok = 0
+                max_grade = wh_params.structure_max_grade
+                n_implausible = 0
+                for rec in deferred:
+                    stats = decoupled_stats(rec, to_metric, elev, vertex_set, args.min_length_m)
+                    if stats["wh"] is not None and abs(stats["wh"]["grade_wh_net"]) > max_grade:
+                        # Anschlussknoten auf verschiedenen Ebenen (z. B. Rampe vs. Straße
+                        # darunter): lieber kein Wert als eine erfundene Steigung.
+                        stats["wh"] = None
+                        n_implausible += 1
+                    n_ok += stats["wh"] is not None
+                    emit(rec, stats, False)
+                n_app = 0
+                for rec, stats in approaches:
+                    interp = decoupled_stats(rec, to_metric, elev, vertex_set, args.min_length_m)
+                    own = stats["wh"]
+                    # Das Bauwerk verfälscht das DEM immer Richtung "steiler" (Senke
+                    # unter der Brücke). Die Interpolation zählt daher nur, wenn sie
+                    # die Zufahrt flacher macht und plausibel ist.
+                    if (
+                        interp["wh"] is not None
+                        and abs(interp["wh"]["grade_wh_net"]) <= max_grade
+                        and (own is None or interp["wh"]["gradient_wh"] < own["gradient_wh"])
+                    ):
+                        stats["wh"] = interp["wh"]
+                        stats["anchored"] = True
+                        # Wert stammt aus der Interpolation, nicht aus dem eigenen
+                        # Profil – dessen Unsicherheit sagt darüber nichts aus.
+                        stats["uncert"] = None
+                        n_app += 1
+                    emit(rec, stats, True)
+                log.info("Brücken/Tunnel/überdeckt: %d Ways, %d davon interpoliert (%d unplausibel verworfen); "
+                         "Zufahrten: %d von %d interpoliert.", len(deferred), n_ok, n_implausible, n_app, len(approaches))
 
-        # Brücken/Tunnel und ihre kurzen Zufahrten: Knotenhöhen zwischen
-        # verlässlichen Knoten interpolieren, dann Kennzahlen ableiten.
-        if deferred or approaches:
-            vertex_set = set(decoupled_endnodes)
-            for rec, _ in approaches:
-                vertex_set.update((int(rec.node_ids[0]), int(rec.node_ids[-1])))
-            edges = []
-            for rec in [*deferred, *(r for r, _ in approaches)]:
-                mx, my = to_metric.transform(rec.coords[:, 0], rec.coords[:, 1])
-                cum = np.concatenate(([0.0], np.cumsum(np.hypot(np.diff(mx), np.diff(my)))))
-                edges.extend(split_edges(rec.node_ids, cum, vertex_set))
-            known = {n: node_sum_rh[n] / node_sum_r[n] for n in vertex_set if node_sum_r.get(n, 0) > 0}
-            elev = harmonic_interpolation(edges, known)
-            n_ok = 0
-            max_grade = wh_params.structure_max_grade
-            n_implausible = 0
-            for rec in deferred:
-                stats = decoupled_stats(rec, to_metric, elev, vertex_set, args.min_length_m)
-                if stats["wh"] is not None and abs(stats["wh"]["grade_wh_net"]) > max_grade:
-                    # Anschlussknoten auf verschiedenen Ebenen (z. B. Rampe vs. Straße
-                    # darunter): lieber kein Wert als eine erfundene Steigung.
-                    stats["wh"] = None
-                    n_implausible += 1
-                n_ok += stats["wh"] is not None
-                emit(rec, stats, False)
-            n_app = 0
-            for rec, stats in approaches:
-                interp = decoupled_stats(rec, to_metric, elev, vertex_set, args.min_length_m)
-                own = stats["wh"]
-                # Das Bauwerk verfälscht das DEM immer Richtung "steiler" (Senke
-                # unter der Brücke). Die Interpolation zählt daher nur, wenn sie
-                # die Zufahrt flacher macht und plausibel ist.
-                if (
-                    interp["wh"] is not None
-                    and abs(interp["wh"]["grade_wh_net"]) <= max_grade
-                    and (own is None or interp["wh"]["gradient_wh"] < own["gradient_wh"])
-                ):
-                    stats["wh"] = interp["wh"]
-                    stats["anchored"] = True
-                    # Wert stammt aus der Interpolation, nicht aus dem eigenen
-                    # Profil – dessen Unsicherheit sagt darüber nichts aus.
-                    stats["uncert"] = None
-                    n_app += 1
-                emit(rec, stats, True)
-            log.info("Brücken/Tunnel/überdeckt: %d Ways, %d davon interpoliert (%d unplausibel verworfen); "
-                     "Zufahrten: %d von %d interpoliert.", len(deferred), n_ok, n_implausible, n_app, len(approaches))
+    except BaseException:
+        runner.close(cancel=True)
+        raise
+    runner.close()
 
     if pq_writer is not None:
         pq_writer.close()
         log.info("GeoParquet geschrieben: %s (%d Zeilen)", args.out_parquet, pq_writer.count)
     if isinstance(dem, MapterhornDem):
-        log.info("DEM-Kacheln: %s", dem.stats)
+        log.info("DEM-Kacheln: %s", dict(dem_stats))
     log.info(
         "Fertig. %d Ways verarbeitet, %d übersprungen. Ergebnis: %s",
         len(records), collector.skipped, args.out,
