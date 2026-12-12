@@ -94,16 +94,7 @@ jobs:
           rm input/region.osm.pbf
 
       - name: Höhendaten (Mapterhorn-Ausschnitt)
-        run: |
-          mkdir -p input/dem
-          uv run python pipeline/mapterhorn_archives.py --pbf input/highways.osm.pbf --zoom "$DEM_ZOOM" > archives.txt
-          BBOX=$(head -n 1 archives.txt)
-          for a in $(tail -n +2 archives.txt); do
-            if ! pmtiles extract "${DEM_BASE}${a}" "input/dem/${a}" --bbox="$BBOX" --minzoom="$DEM_ZOOM" --maxzoom="$DEM_ZOOM"; then
-              echo "::warning::${a} nicht verfügbar – Ways dort bleiben ohne Höhenwert"
-            fi
-          done
-          echo "::notice title=Höhendaten ${{ matrix.region }}::$(du -sh input/dem | cut -f1) nach ${SECONDS} s"
+        run: pipeline/extract_dem.sh input/highways.osm.pbf "$DEM_ZOOM" input/dem
 
       - name: Steigungen berechnen
         run: |

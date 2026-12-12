@@ -170,6 +170,13 @@ Einstellungen unter Settings → Secrets and variables → Actions:
 
 Die Runner für öffentliche Repos haben 4 vCPU, 16 GB RAM und 14 GB SSD bei max. 6 h pro Job. Jede Region läuft in einem eigenen Job und zieht nur ihren DEM-Ausschnitt; Zwischenergebnisse wandern als Artefakte (3 Tage) zum Tiles-Job.
 
+## Deploy der Viz
+
+- **GitHub Pages:** Settings → Pages → „Deploy from a branch“, `main`, `/ (root)`. Die Viz liegt dann unter https://vizsim-lab.github.io/gradients2osm/viz/ (`.nojekyll` sorgt dafür, dass Pages die Dateien unverändert ausliefert).
+- **Kacheln** kommen aus dem B2-Bucket über `tiles.vizsim.de`. Die CORS-Regeln des Buckets müssen die Pages-Domain erlauben.
+- **Neues Tileset ansehen:** `…/viz/?pmtiles=<name>.mlt.pmtiles` (ohne Schema wird erst `viz/data/`, dann der Bucket gefragt).
+- **Dauerhaft umstellen:** `DEFAULT_GRADIENT_REGIONS` in `viz/js/map/initMap.js`.
+
 ## Werkzeuge im Repo
 
 - `analyze_gradients.py` – Plausibilitäts-Check einer CSV (Verteilungen, Rauschboden, Beispiele).
