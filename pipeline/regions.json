@@ -1,0 +1,18 @@
+{
+  "berlin":                 { "geofabrik": "europe/germany/berlin",                 "crs": "EPSG:25833" },
+  "brandenburg":            { "geofabrik": "europe/germany/brandenburg",            "crs": "EPSG:25833" },
+  "mecklenburg-vorpommern": { "geofabrik": "europe/germany/mecklenburg-vorpommern", "crs": "EPSG:25833" },
+  "sachsen":                { "geofabrik": "europe/germany/sachsen",                "crs": "EPSG:25833" },
+  "sachsen-anhalt":         { "geofabrik": "europe/germany/sachsen-anhalt",         "crs": "EPSG:25832" },
+  "thueringen":             { "geofabrik": "europe/germany/thueringen",             "crs": "EPSG:25832" },
+  "bayern":                 { "geofabrik": "europe/germany/bayern",                 "crs": "EPSG:25832" },
+  "baden-wuerttemberg":     { "geofabrik": "europe/germany/baden-wuerttemberg",     "crs": "EPSG:25832" },
+  "hessen":                 { "geofabrik": "europe/germany/hessen",                 "crs": "EPSG:25832" },
+  "rheinland-pfalz":        { "geofabrik": "europe/germany/rheinland-pfalz",        "crs": "EPSG:25832" },
+  "saarland":               { "geofabrik": "europe/germany/saarland",               "crs": "EPSG:25832" },
+  "nordrhein-westfalen":    { "geofabrik": "europe/germany/nordrhein-westfalen",    "crs": "EPSG:25832" },
+  "niedersachsen":          { "geofabrik": "europe/germany/niedersachsen",          "crs": "EPSG:25832" },
+  "bremen":                 { "geofabrik": "europe/germany/bremen",                 "crs": "EPSG:25832" },
+  "hamburg":                { "geofabrik": "europe/germany/hamburg",                "crs": "EPSG:25832" },
+  "schleswig-holstein":     { "geofabrik": "europe/germany/schleswig-holstein",     "crs": "EPSG:25832" }
+}

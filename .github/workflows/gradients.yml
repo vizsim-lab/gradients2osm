@@ -1,0 +1,172 @@
+name: Steigungen rechnen
+
+# Pro Region: Geofabrik-Extrakt → Mapterhorn-Ausschnitt → way_gradients.py →
+# GeoParquet. Danach: zusammenführen, doppelte Grenz-Ways entfernen, mit manby
+# ein MLT-PMTiles bauen und optional in den B2-Bucket laden.
+#
+# Repository-Variablen (Settings → Secrets and variables → Actions → Variables):
+#   DEM_BASE        Basis-URL im Mapterhorn-Layout, z. B. der eigene B2-Mirror
+#                   https://tiles.vizsim.de/file/gradients2osm/mapterhorn/
+#                   (Default: https://download.mapterhorn.com/)
+#   B2_BUCKET_NAME  Ziel-Bucket (Default: gradients2osm)
+# Secrets (nur fürs Veröffentlichen): B2_APPLICATION_KEY_ID, B2_APPLICATION_KEY
+
+on:
+  workflow_dispatch:
+    inputs:
+      regions:
+        description: 'Regionen, Komma-getrennt (siehe pipeline/regions.json), oder "all"'
+        default: berlin
+        type: string
+      dem_zoom:
+        description: Mapterhorn-Zoomstufe (14 ≈ 3 m Pixel, 12,5 cm Höhenraster)
+        default: '14'
+        type: choice
+        options: ['13', '14', '15']
+      tileset:
+        description: Name des Tilesets (Datei <name>.mlt.pmtiles)
+        default: gradients_v03
+        type: string
+      publish:
+        description: Fertiges PMTiles in den B2-Bucket laden
+        default: false
+        type: boolean
+  schedule:
+    - cron: '23 2 3 * *' # monatlich am 3. um 02:23 UTC, alle Länder, mit Upload
+
+concurrency:
+  group: gradients-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  DEM_BASE: ${{ vars.DEM_BASE || 'https://download.mapterhorn.com/' }}
+  DEM_ZOOM: ${{ inputs.dem_zoom || '14' }}
+  TILESET: ${{ inputs.tileset || 'gradients_v03' }}
+  PMTILES_CLI_VERSION: 1.31.2
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: matrix
+        env:
+          REGIONS: ${{ inputs.regions || 'all' }}
+        run: python3 pipeline/region_matrix.py "$REGIONS" >> "$GITHUB_OUTPUT"
+
+  region:
+    needs: plan
+    name: ${{ matrix.region }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10
+        with:
+          enable-cache: true
+
+      - run: uv sync --locked
+
+      - name: Werkzeuge (osmium-tool, pmtiles-CLI)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq osmium-tool
+          curl -fsSL "https://github.com/protomaps/go-pmtiles/releases/download/v${PMTILES_CLI_VERSION}/go-pmtiles_${PMTILES_CLI_VERSION}_Linux_x86_64.tar.gz" \
+            | sudo tar xz -C /usr/local/bin pmtiles
+
+      - name: OSM-Extrakt (Geofabrik)
+        run: |
+          mkdir -p input output
+          curl -fsSL --retry 3 -o input/region.osm.pbf "https://download.geofabrik.de/${{ matrix.geofabrik }}-latest.osm.pbf"
+          osmium tags-filter input/region.osm.pbf w/highway -o input/highways.osm.pbf --overwrite
+          rm input/region.osm.pbf
+
+      - name: Höhendaten (Mapterhorn-Ausschnitt)
+        run: |
+          mkdir -p input/dem
+          uv run python pipeline/mapterhorn_archives.py --pbf input/highways.osm.pbf --zoom "$DEM_ZOOM" > archives.txt
+          BBOX=$(head -n 1 archives.txt)
+          for a in $(tail -n +2 archives.txt); do
+            if ! pmtiles extract "${DEM_BASE}${a}" "input/dem/${a}" --bbox="$BBOX" --minzoom="$DEM_ZOOM" --maxzoom="$DEM_ZOOM"; then
+              echo "::warning::${a} nicht verfügbar – Ways dort bleiben ohne Höhenwert"
+            fi
+          done
+          du -sh input/dem
+
+      - name: Steigungen berechnen
+        run: |
+          uv run python way_gradients.py \
+            --pbf input/highways.osm.pbf \
+            --dem mapterhorn:input/dem --dem-zoom "$DEM_ZOOM" \
+            --target-crs "${{ matrix.crs }}" \
+            --out "output/${{ matrix.region }}.csv" \
+            --out-parquet "output/${{ matrix.region }}.parquet"
+
+      - name: Kurzbericht
+        run: uv run python compare_variants.py --run "${{ matrix.region }}=output/${{ matrix.region }}.parquet" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: region-${{ matrix.region }}
+          path: output/${{ matrix.region }}.parquet
+          retention-days: 3
+          compression-level: 0
+
+  tiles:
+    needs: region
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10
+        with:
+          enable-cache: true
+
+      - run: uv sync --locked
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: region-*
+          path: parts
+          merge-multiple: true
+
+      - name: Zusammenführen
+        run: uv run python pipeline/merge_parquet.py parts/*.parquet -o "output/${TILESET}.parquet"
+
+      - name: Kacheln bauen (manby, MLT)
+        run: OUT_DIR=output viz/preprocessing/build_pmtiles.sh "output/${TILESET}.parquet" "$TILESET"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: tiles-${{ env.TILESET }}
+          path: output/${{ env.TILESET }}.mlt.pmtiles
+          retention-days: 7
+          compression-level: 0
+
+      - name: In B2 veröffentlichen
+        if: ${{ inputs.publish || github.event_name == 'schedule' }}
+        env:
+          B2_APPLICATION_KEY_ID: ${{ secrets.B2_APPLICATION_KEY_ID }}
+          B2_APPLICATION_KEY: ${{ secrets.B2_APPLICATION_KEY }}
+          B2_BUCKET_NAME: ${{ vars.B2_BUCKET_NAME || 'gradients2osm' }}
+        run: |
+          if [ -z "$B2_APPLICATION_KEY_ID" ] || [ -z "$B2_APPLICATION_KEY" ]; then
+            echo "::error::Secrets B2_APPLICATION_KEY_ID und B2_APPLICATION_KEY fehlen"
+            exit 1
+          fi
+          uv tool install b2
+          b2 account authorize > /dev/null
+          b2 file upload --no-progress "$B2_BUCKET_NAME" "output/${TILESET}.mlt.pmtiles" "${TILESET}.mlt.pmtiles"
+          echo "Veröffentlicht: \`${TILESET}.mlt.pmtiles\` in \`${B2_BUCKET_NAME}\`" >> "$GITHUB_STEP_SUMMARY"

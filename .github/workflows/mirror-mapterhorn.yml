@@ -1,0 +1,129 @@
+name: Mapterhorn-Ausschnitt nach B2 spiegeln
+
+# Kopiert einen Ausschnitt der Mapterhorn-Terrain-PMTiles einmalig in den
+# eigenen B2-Bucket, damit die monatlichen Läufe nicht jedes Mal Mapterhorn
+# abfragen. Dateinamen bleiben gleich (6-x-y.pmtiles), danach die
+# Repository-Variable DEM_BASE auf den Mirror setzen, z. B.
+#   https://tiles.vizsim.de/file/gradients2osm/mapterhorn/
+# Mapterhorn sieht regionale Teil-Mirrors ausdrücklich vor (distribution/README).
+#
+# Zuerst mit dry_run=true laufen lassen: zeigt pro Archiv die Größe.
+
+on:
+  workflow_dispatch:
+    inputs:
+      bbox:
+        description: Ausschnitt W,S,O,N (Default Deutschland)
+        default: 5.86,47.27,15.05,55.06
+        type: string
+      minzoom:
+        default: '13'
+        type: string
+      maxzoom:
+        default: '14'
+        type: string
+      prefix:
+        description: Pfad im Bucket
+        default: mapterhorn/
+        type: string
+      dry_run:
+        description: Nur Größen anzeigen, nichts hochladen
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+env:
+  UPSTREAM: https://download.mapterhorn.com/
+  PMTILES_CLI_VERSION: 1.31.2
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      archives: ${{ steps.plan.outputs.archives }}
+      bbox: ${{ steps.plan.outputs.bbox }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: plan
+        env:
+          BBOX_IN: ${{ inputs.bbox }}
+          MAXZOOM: ${{ inputs.maxzoom }}
+        run: |
+          OUT=$(python3 pipeline/mapterhorn_archives.py --bbox "$BBOX_IN" --zoom "$MAXZOOM" --json)
+          echo "archives=$(echo "$OUT" | python3 -c 'import json,sys; print(json.dumps(json.load(sys.stdin)["archives"]))')" >> "$GITHUB_OUTPUT"
+          echo "bbox=$(echo "$OUT" | python3 -c 'import json,sys; print(json.load(sys.stdin)["bbox"])')" >> "$GITHUB_OUTPUT"
+
+  mirror:
+    needs: plan
+    name: ${{ matrix.archive }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        archive: ${{ fromJSON(needs.plan.outputs.archives) }}
+    env:
+      ARCHIVE: ${{ matrix.archive }}
+      BBOX: ${{ needs.plan.outputs.bbox }}
+      MINZOOM: ${{ inputs.minzoom }}
+      MAXZOOM: ${{ inputs.maxzoom }}
+    steps:
+      - name: Platz auf dem Runner schaffen
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
+
+      - name: pmtiles-CLI
+        run: |
+          curl -fsSL "https://github.com/protomaps/go-pmtiles/releases/download/v${PMTILES_CLI_VERSION}/go-pmtiles_${PMTILES_CLI_VERSION}_Linux_x86_64.tar.gz" \
+            | sudo tar xz -C /usr/local/bin pmtiles
+
+      - name: Ausschnitt ziehen
+        id: extract
+        run: |
+          ARGS=(--bbox="$BBOX" --minzoom="$MINZOOM" --maxzoom="$MAXZOOM")
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            pmtiles extract "${UPSTREAM}${ARCHIVE}" "$ARCHIVE" "${ARGS[@]}" --dry-run | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if ! pmtiles extract "${UPSTREAM}${ARCHIVE}" "$ARCHIVE" "${ARGS[@]}"; then
+            echo "::warning::${ARCHIVE} gibt es bei Mapterhorn nicht (keine hochaufgelösten Daten) – übersprungen"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+          ls -lh "$ARCHIVE" 2>/dev/null || true
+
+      - uses: astral-sh/setup-uv@v10
+        if: ${{ !inputs.dry_run && steps.extract.outputs.skip != 'true' }}
+
+      - name: Nach B2 hochladen
+        if: ${{ !inputs.dry_run && steps.extract.outputs.skip != 'true' }}
+        env:
+          B2_APPLICATION_KEY_ID: ${{ secrets.B2_APPLICATION_KEY_ID }}
+          B2_APPLICATION_KEY: ${{ secrets.B2_APPLICATION_KEY }}
+          B2_BUCKET_NAME: ${{ vars.B2_BUCKET_NAME || 'gradients2osm' }}
+          PREFIX: ${{ inputs.prefix }}
+        run: |
+          uv tool install b2
+          b2 account authorize > /dev/null
+          b2 file upload --no-progress "$B2_BUCKET_NAME" "$ARCHIVE" "${PREFIX}${ARCHIVE}"
+
+  attribution:
+    needs: mirror
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: astral-sh/setup-uv@v10
+      - name: Quellenangaben mitspiegeln
+        env:
+          B2_APPLICATION_KEY_ID: ${{ secrets.B2_APPLICATION_KEY_ID }}
+          B2_APPLICATION_KEY: ${{ secrets.B2_APPLICATION_KEY }}
+          B2_BUCKET_NAME: ${{ vars.B2_BUCKET_NAME || 'gradients2osm' }}
+          PREFIX: ${{ inputs.prefix }}
+        run: |
+          curl -fsSL -o attribution.json "${UPSTREAM}attribution.json"
+          uv tool install b2
+          b2 account authorize > /dev/null
+          b2 file upload --no-progress "$B2_BUCKET_NAME" attribution.json "${PREFIX}attribution.json"
