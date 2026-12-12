@@ -21,6 +21,7 @@ export const GRADIENT_METRICS = [
   { id: 'gradient_smooth_pct', label: 'Geglättet', short: 'Geglättet', description: 'Steigung auf Savitzky-Golay-geglättetem Höhenprofil' },
   { id: 'gradient_abs_avg_pct', label: 'Mittel |abs|', short: 'Mittel', description: 'Längengewichteter |dh|/dl Mittelwert' },
   { id: 'gradient_endpoint_pct', label: 'Endpunkt', short: 'Endpunkt', description: '|h_last - h_first| / Länge' },
+  { id: 'gradient_wh_pct', label: 'Robust', short: 'Robust', description: 'Whittaker: gleichmäßig alle 5 m abgetastet, Glättungslänge in Metern, Brücken/Tunnel interpoliert' },
 ];
 
 // Range covered by the legend slider in percent. The upper bound matches the

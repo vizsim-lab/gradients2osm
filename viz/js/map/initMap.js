@@ -13,13 +13,47 @@ const POSITRON_STYLE_URL = 'https://tiles.openfreemap.org/styles/positron';
 // same filename to the remote bucket, then appending an entry here. `id` is used as a
 // per-source/per-layer suffix; `file` is the basename used for both the
 // local path and the remote fallback URL.
-const GRADIENT_REGIONS = [
-  { id: 'saarland',           label: 'Saarland',             file: 'saarland_v02.mlt.pmtiles' },
+const ATTRIBUTION_SONNY =
+  'Live-Profil <a href="https://mapterhorn.com/attribution" target="_blank" rel="noreferrer">Mapterhorn</a>'
+  + ' · Steigungen auf Basis von'
+  + ' <a href="https://sonny.4lima.de/" target="_blank" rel="noreferrer">Sonny DTM Germany 20 m</a>';
+const ATTRIBUTION_MAPTERHORN =
+  'Höhen <a href="https://mapterhorn.com/attribution" target="_blank" rel="noreferrer">Mapterhorn</a>'
+  + ' (amtliche DGM der Länder)';
+
+const DEFAULT_GRADIENT_REGIONS = [
+  { id: 'saarland',           label: 'Saarland',             file: 'saarland_v02.mlt.pmtiles', attribution: ATTRIBUTION_SONNY },
   { id: 'brandenburg',        label: 'Brandenburg + Berlin', file: 'brandenburg_v02.mlt.pmtiles' },
   { id: 'baden_wuerttemberg', label: 'Baden-Württemberg',    file: 'baden-wuerttemberg_v02.mlt.pmtiles' },
   { id: 'bayern',             label: 'Bayern',               file: 'bayern_v02.mlt.pmtiles' },
   { id: 'sachsen',            label: 'Sachsen',              file: 'sachsen_v02.mlt.pmtiles' },
 ];
+
+// `?pmtiles=<url>[,<url>]` ersetzt die Regionen durch beliebige Archive –
+// zum Ansehen neuer Builds aus der Actions-Pipeline, ohne den Code zu ändern.
+// Relative Namen (ohne Schema) werden wie die Standard-Regionen erst lokal,
+// dann im Bucket gesucht.
+function regionsFromQuery() {
+  const raw = new URLSearchParams(window.location.search).get('pmtiles');
+  if (!raw) return null;
+  const entries = raw.split(',').map((s) => s.trim()).filter(Boolean);
+  if (!entries.length) return null;
+  return entries.map((entry, i) => {
+    const isUrl = /^https?:\/\//.test(entry);
+    return {
+      id: `custom${i}`,
+      label: `Test ${i + 1}`,
+      ...(isUrl ? { url: entry } : { file: entry }),
+      attribution: i === 0 ? ATTRIBUTION_MAPTERHORN : undefined,
+    };
+  });
+}
+
+const GRADIENT_REGIONS = regionsFromQuery() ?? DEFAULT_GRADIENT_REGIONS;
+
+// Linienfarbe für Ways ohne Wert in der gewählten Metrik (zu kurz, keine
+// Höhendaten, alte Kacheln ohne die Spalte) – bewusst nicht die 0-%-Farbe.
+const MISSING_VALUE_COLOR = '#c9ced6';
 
 // Where to look for PMTiles. We probe LOCAL first at startup — if the file
 // is bundled with the deploy, range reads stay on the same origin (instant,
@@ -199,6 +233,7 @@ export async function initMap(container) {
 // streaming from B2.
 async function resolveRegionUrls(regions) {
   const probes = regions.map(async (region) => {
+    if (region.url) return `pmtiles://${region.url}`;
     const localUrl = `${LOCAL_PMTILES_BASE}${region.file}`;
     const remoteUrl = `${REMOTE_PMTILES_BASE}${region.file}`;
     try {
@@ -344,11 +379,7 @@ function addGradientLayers(map, regionUrls) {
       // this hint MapLibre's vector source tries to protobuf-decode them
       // and throws "Unimplemented type: N" for every tile.
       encoding: 'mlt',
-      attribution: regionIndex === 0
-        ? 'Live-DEM <a href="https://mapterhorn.com" target="_blank" rel="noreferrer">Mapterhorn</a>'
-            + ' · Steigungen auf Basis von'
-            + ' <a href="https://sonny.4lima.de/" target="_blank" rel="noreferrer">Sonny DTM Germany 20 m</a>'
-        : undefined,
+      attribution: regionIndex === 0 ? region.attribution : undefined,
     });
   });
 
@@ -509,17 +540,18 @@ function addGradientLayers(map, regionUrls) {
 }
 
 function buildGradientColorExpression(metric = 'gradient_smooth_pct') {
-  const expression = [
+  const ramp = [
     'interpolate',
     ['linear'],
-    ['abs', ['coalesce', ['to-number', ['get', metric]], 0]],
+    ['abs', ['to-number', ['get', metric], 0]],
   ];
 
   GRADIENT_COLOR_STOPS.forEach(([stop, color]) => {
-    expression.push(stop, color);
+    ramp.push(stop, color);
   });
 
-  return expression;
+  // Fehlende Werte nicht als 0 % (flach) einfärben, sondern grau absetzen.
+  return ['case', ['==', ['typeof', ['get', metric]], 'number'], ramp, MISSING_VALUE_COLOR];
 }
 
 export function setMapGradientMetric(map, metric) {

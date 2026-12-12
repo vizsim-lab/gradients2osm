@@ -171,6 +171,7 @@
         <button type="button" class="metric-picker-btn" data-metric="gradient_smooth_pct">Geglättet</button>
         <button type="button" class="metric-picker-btn" data-metric="gradient_abs_avg_pct">Mittel |abs|</button>
         <button type="button" class="metric-picker-btn" data-metric="gradient_endpoint_pct">Endpunkt</button>
+        <button type="button" class="metric-picker-btn" data-metric="gradient_wh_pct" title="Neu: gleichmäßig abgetastet, in Metern geglättet, Brücken interpoliert">Robust</button>
       </div>
 
       <div class="legend">
@@ -200,6 +201,7 @@
           <span>12&nbsp;%</span>
           <span>20&nbsp;%+</span>
         </div>
+        <div class="legend-missing"><span class="legend-missing-swatch"></span>kein Wert in dieser Metrik</div>
         <div class="legend-filter-readout">
           <span id="legend-filter-text">alle Steigungen</span>
           <button id="legend-filter-reset" type="button" class="legend-filter-reset" hidden>Zurücksetzen</button>
