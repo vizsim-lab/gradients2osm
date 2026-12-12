@@ -95,7 +95,7 @@ jobs:
           fi
           ls -lh "$ARCHIVE" 2>/dev/null || true
 
-      - uses: astral-sh/setup-uv@v10
+      - uses: astral-sh/setup-uv@v10.4.2
         if: ${{ !inputs.dry_run && steps.extract.outputs.skip != 'true' }}
 
       - name: Nach B2 hochladen
@@ -115,7 +115,7 @@ jobs:
     if: ${{ !inputs.dry_run }}
     runs-on: ubuntu-latest
     steps:
-      - uses: astral-sh/setup-uv@v10
+      - uses: astral-sh/setup-uv@v10.4.2
       - name: Quellenangaben mitspiegeln
         env:
           B2_APPLICATION_KEY_ID: ${{ secrets.B2_APPLICATION_KEY_ID }}
