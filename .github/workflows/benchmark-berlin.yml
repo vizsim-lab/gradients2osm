@@ -94,6 +94,8 @@ jobs:
           echo "::notice title=Varianten::5 Läufe über $(($(wc -l < output/z14.csv) - 1)) Ways in ${SECONDS} s"
 
       - name: Synthetisches Testgebiet (bekannte Wahrheit)
+        # Ein Fehler hier soll den Berlin-Bericht nicht verhindern
+        continue-on-error: true
         run: |
           start=$SECONDS
           uv run python synthetic_benchmark.py --out output/synthetisch --zooms 13,14,15 \
@@ -150,7 +152,7 @@ jobs:
           {
             cat output/rangliste.md
             echo
-            cat output/synthetisch.md
+            if [ -f output/synthetisch.md ]; then cat output/synthetisch.md; else echo "_Synthetisches Testgebiet fehlgeschlagen, siehe Log._"; fi
             echo
             cat output/ausreisser.md
             echo

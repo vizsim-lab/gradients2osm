@@ -556,7 +556,8 @@ def main() -> None:
     p.add_argument("--markdown", type=Path, default=None)
     args = p.parse_args()
 
-    out = args.out
+    # absolut: way_gradients.py löst relative Eingaben gegen input/ auf
+    out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=True)
     zooms = [int(z) for z in args.zooms.split(",") if z.strip()]
     rng = np.random.default_rng(args.seed)
