@@ -4,11 +4,14 @@ from scipy.sparse.linalg import spsolve
 
 from profile_smoothing import (
     WhParams,
+    grade_uncertainty,
     hysteresis_gain_loss,
     lambda_for_cutoff,
+    lateral_offsets,
     max_window_grade,
     uniform_resample,
     whittaker_smooth,
+    whittaker_smooth_columns,
     wh_profile_metrics,
 )
 
@@ -73,3 +76,56 @@ def test_metrics_on_flat_noisy_profile_are_small():
     assert m["gradient_wh"] < 0.005
     assert abs(m["grade_wh_net"]) < 0.003
     assert 0.05 < m["noise_rms_m"] < 0.15
+
+
+def test_column_smoother_matches_single_profiles():
+    rng = np.random.default_rng(5)
+    Y = rng.normal(size=(30, 3))
+    w = np.ones(30)
+    w[[2, 17]] = 0.0
+    Z = whittaker_smooth_columns(Y, w, 12.0)
+    for k in range(3):
+        assert np.allclose(Z[:, k], whittaker_smooth(Y[:, k], w, 12.0), atol=1e-10)
+
+
+def test_lateral_offsets_are_perpendicular():
+    xs = np.array([0.0, 10.0, 20.0, 20.0, 20.0])
+    ys = np.array([0.0, 0.0, 0.0, 10.0, 20.0])
+    X, Y = lateral_offsets(xs, ys, 3.0)
+    # Ostwärts: links ist Norden, rechts Süden
+    assert np.allclose((X[0, 0], Y[0, 0]), (0.0, 3.0))
+    assert np.allclose((X[1, 0], Y[1, 0]), (0.0, -3.0))
+    # Nordwärts: links ist Westen
+    assert np.allclose((X[0, -1], Y[0, -1]), (17.0, 20.0))
+    # Abstand überall 3 m, auch an der Ecke
+    assert np.allclose(np.hypot(X[0] - xs, Y[0] - ys), 3.0)
+    assert lateral_offsets(np.zeros(3), np.zeros(3), 3.0) is None
+
+
+def test_uniform_side_slope_has_no_lateral_uncertainty():
+    s = np.arange(0.0, 41.0, 5.0)
+    h = 0.03 * s
+    side = np.stack([h + 0.4, h - 0.4])  # 13 % Querneigung, längs überall gleich
+    u = grade_uncertainty(h, side, np.ones(s.size), 5.0, 40.0, 0.0, WhParams())
+    assert u["uncert_lateral"] < 1e-9
+    assert np.isclose(u["grade_uncert"], np.sqrt(2) * 0.1 / 40.0)
+
+
+def test_wall_at_one_end_makes_grade_uncertain():
+    s = np.arange(0.0, 31.0, 5.0)
+    h = np.zeros(s.size)
+    left = np.where(s > 15, -4.0, 0.0)  # links fällt das Gelände hinter der Ecke ab
+    side = np.stack([left, h])
+    u = grade_uncertainty(h, side, np.ones(s.size), 5.0, 30.0, 0.05, WhParams())
+    assert u["uncert_lateral"] > 0.05
+    assert u["grade_uncert"] >= u["uncert_lateral"]
+
+
+def test_noise_and_length_set_the_random_part():
+    s = np.arange(0.0, 21.0, 5.0)
+    h = np.zeros(s.size)
+    short = grade_uncertainty(h, None, np.ones(s.size), 5.0, 20.0, 0.3, WhParams())
+    long_ = grade_uncertainty(h, None, np.ones(s.size), 5.0, 200.0, 0.3, WhParams())
+    assert np.isclose(short["grade_uncert"], np.sqrt(2) * np.hypot(0.1, 0.3) / 20.0)
+    assert np.isclose(long_["grade_uncert"] * 10, short["grade_uncert"])
+    assert short["uncert_lateral"] == 0.0

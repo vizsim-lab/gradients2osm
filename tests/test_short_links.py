@@ -95,3 +95,14 @@ def test_short_bridge_approach_is_interpolated(results):
     assert f(interp, "gradient_wh_pct") < 1.0
     assert interp["is_anchored"] == "1" and interp["is_bridge_adjacent"] == "1"
     assert f(res["default"][ids["bridge2"]], "gradient_wh_pct") < 1.0
+
+
+def test_interpolated_values_carry_no_profile_uncertainty(results):
+    ids, res = results
+    row = res["default"]
+    # Brücke und interpolierte Zufahrt: Wert aus der Interpolation, keine Profil-Unsicherheit
+    assert row[ids["bridge2"]]["grade_uncert_pct"] == ""
+    assert row[ids["P"]]["is_anchored"] == "1"
+    assert row[ids["P"]]["grade_uncert_pct"] == ""
+    # normale Ways haben einen Wert
+    assert float(row[ids["E"]]["grade_uncert_pct"]) >= 0.0

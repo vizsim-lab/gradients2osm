@@ -510,10 +510,13 @@ function getStitchedWayCoordinates(map, regionId, osmId, fallbackFeature) {
   // viewport on the named layer; the main-ways layer covers everything we
   // need. Filter by osm_id in JS for the same MLT/encoding robustness
   // reasons we kept from the previous approach.
-  const mainLayerId = `gradients-${regionId}-ways`;
+  // Sichere und unsichere Ways liegen auf zwei Ebenen (durchgezogen bzw.
+  // gestrichelt) – ein Way steht immer nur auf einer davon.
+  const wayLayerIds = [`gradients-${regionId}-ways`, `gradients-${regionId}-uncertain`]
+    .filter((id) => map.getLayer(id));
   let allFeatures;
   try {
-    allFeatures = map.queryRenderedFeatures(undefined, { layers: [mainLayerId] });
+    allFeatures = map.queryRenderedFeatures(undefined, { layers: wayLayerIds });
   } catch (err) {
     // eslint-disable-next-line no-console
     console.warn('[stitch] queryRenderedFeatures threw', err);

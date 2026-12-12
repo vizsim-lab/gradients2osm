@@ -16,6 +16,8 @@ Abschnitte:
 3. Stabilität: mittlere absolute Abweichung derselben Metrik zwischen Runs.
 4. OSM-Abgleich: Ways mit numerischem incline-Tag (z. B. "8%", "-5 %", "4°")
    gegen die vorzeichenbehaftete Netto-Steigung und die Beträge.
+5. Unsicherheit: wie viele Ways (und wie viel Netzlänge) der Kachel-Klassen
+   die Viz bei welcher Schwelle als unsicher markieren würde.
 """
 
 from __future__ import annotations
@@ -29,6 +31,8 @@ from pathlib import Path
 
 import pandas as pd
 
+from find_outliers import NOT_IN_TILES
+
 METRICS = ["gradient_abs_avg_pct", "gradient_smooth_pct", "gradient_endpoint_pct", "gradient_wh_pct"]
 LABELS = {
     "gradient_abs_avg_pct": "Mittel \\|abs\\|",
@@ -38,6 +42,9 @@ LABELS = {
 }
 FLAT_NET_PCT = 0.3
 FLAT_MIN_LEN = 150.0
+UNCERT_THRESHOLDS = (1.0, 2.0, 3.0, 5.0)
+SHORT_LEN = 60.0
+STEEP_PCT = 6.0
 
 
 def load(path: Path) -> pd.DataFrame:
@@ -172,7 +179,61 @@ def build_report(runs: dict[str, pd.DataFrame]) -> str:
         out.append("Hinweis: incline-Tags sind oft Schilderwerte für das steilste Stück, nicht der Mittelwert.\n")
     else:
         out.append("Zu wenige Ways mit numerischem incline-Tag für einen Abgleich.\n")
+
+    out.extend(uncertainty_section(runs))
     return "\n".join(out)
+
+
+def uncertainty_section(runs: dict[str, pd.DataFrame]) -> list[str]:
+    """Anteile über der Unsicherheits-Schwelle, nur Klassen aus den Kacheln."""
+    have = {n: df for n, df in runs.items() if "grade_uncert_pct" in df.columns}
+    if not have:
+        return []
+    out = ["### Unsicherheit (`grade_uncert_pct`, nur Klassen aus den Kacheln)\n",
+           "Anteil der Ways mit Wert, die bei der Schwelle als unsicher gelten; in Klammern der "
+           "Anteil an der Netzlänge. „kurz & steil“: unter "
+           f"{SHORT_LEN:.0f} m und Robust ≥ {STEEP_PCT:g} %.\n"]
+    names = list(have)
+    out.append("| Schwelle | " + " | ".join(f"{n}: alle" for n in names) + " | "
+               + " | ".join(f"{n}: kurz & steil" for n in names) + " |")
+    out.append("|---|" + "---|" * (2 * len(names)))
+    scoped = {}
+    for n, df in have.items():
+        d = df[~df["highway"].isin(NOT_IN_TILES)] if "highway" in df.columns else df
+        scoped[n] = d[d["grade_uncert_pct"].notna() & d["gradient_wh_pct"].notna()]
+    for t in UNCERT_THRESHOLDS:
+        cells_all, cells_steep = [], []
+        for d in scoped.values():
+            flag = d["grade_uncert_pct"] >= t
+            share = flag.mean() * 100 if len(d) else 0.0
+            share_len = d.loc[flag, "length_m"].sum() / d["length_m"].sum() * 100 if len(d) else 0.0
+            cells_all.append(f"{share:.1f} % ({share_len:.1f} %)")
+            steep = d[(d["length_m"] < SHORT_LEN) & (d["gradient_wh_pct"] >= STEEP_PCT)]
+            n_flag = int((steep["grade_uncert_pct"] >= t).sum())
+            cells_steep.append(f"{n_flag} von {len(steep)}" if len(steep) else "–")
+        out.append(f"| ± ≥ {t:g} % | " + " | ".join(cells_all) + " | " + " | ".join(cells_steep) + " |")
+    out.append("")
+    out.append("Verteilung in Prozentpunkten (Median / p90 / p95 / p99) und Anteil, bei dem die "
+               "Querempfindlichkeit den größeren Teil ausmacht:\n")
+    out.append("| Run | Ways | alle | kürzer als 60 m | Quer > Zufall |")
+    out.append("|---|---|---|---|---|")
+    for n, d in scoped.items():
+        def qq(x: pd.Series) -> str:
+            x = x.dropna()
+            if x.empty:
+                return "–"
+            return " / ".join(f"{x.quantile(p):.1f}" for p in (0.5, 0.9, 0.95, 0.99))
+        lat = d.get("uncert_lateral_pct")
+        dominant = "–"
+        if lat is not None:
+            flagged = d[d["grade_uncert_pct"] >= 2.0]
+            if len(flagged):
+                lat_f = flagged["uncert_lateral_pct"].fillna(0.0)
+                dominant = f"{(2 * lat_f ** 2 > flagged['grade_uncert_pct'] ** 2).mean() * 100:.0f} % (bei ± ≥ 2)"
+        out.append(f"| {n} | {len(d):,} | {qq(d['grade_uncert_pct'])} | "
+                   f"{qq(d.loc[d['length_m'] < SHORT_LEN, 'grade_uncert_pct'])} | {dominant} |")
+    out.append("")
+    return out
 
 
 def main() -> None:

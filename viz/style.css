@@ -903,6 +903,62 @@ button {
   background: #c9ced6; /* = MISSING_VALUE_COLOR in initMap.js */
 }
 
+.legend-uncert {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  font-size: 0.68rem;
+  color: var(--text-secondary);
+}
+
+.legend-uncert-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: help;
+}
+
+.legend-uncert-swatch {
+  width: 18px;
+  height: 4px;
+  /* gestrichelt wie die Unsicher-Ebene in initMap.js */
+  background: repeating-linear-gradient(90deg, #f46d43 0 5px, transparent 5px 9px);
+  opacity: 0.8;
+}
+
+.uncert-picker {
+  display: inline-flex;
+  border: 1px solid var(--border-primary);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--bg-primary);
+}
+
+.uncert-picker-btn {
+  border: none;
+  border-right: 1px solid var(--border-primary);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 0.68rem;
+  padding: 3px 7px;
+  cursor: pointer;
+}
+
+.uncert-picker-btn:last-child { border-right: none; }
+
+.uncert-picker-btn:hover {
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+}
+
+.uncert-picker-btn.selected {
+  background: var(--accent);
+  color: #ffffff;
+  font-weight: 600;
+}
+
 .legend-filter-readout {
   display: flex;
   align-items: center;

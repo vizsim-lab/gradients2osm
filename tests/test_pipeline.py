@@ -90,3 +90,10 @@ def test_manby_builds_mlt_pmtiles(run):
     out = tmp / "tiles" / "synth.mlt.pmtiles"
     assert out.exists() and out.read_bytes()[:7] == b"PMTiles"
     assert out.read_bytes()[99] == 6  # Header-Feld tile_type: 6 = MLT
+    from pmtiles.reader import MmapSource, Reader
+
+    with open(out, "rb") as fh:
+        meta = Reader(MmapSource(fh)).metadata()
+    fields = {k for layer in meta["vector_layers"] for k in layer.get("fields", {})}
+    assert {"gradient_wh_pct", "grade_uncert_pct", "osm_id", "highway"} <= fields
+    assert not {"tags_json", "uncert_lateral_pct"} & fields

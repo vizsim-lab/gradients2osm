@@ -2,6 +2,7 @@ import {
   createAppState,
   GRADIENT_FILTER_MIN,
   GRADIENT_FILTER_MAX,
+  UNCERTAIN_MIN_PCT,
 } from './js/state/appState.js';
 import {
   PREFERRED_GRADIENT_METRIC,
@@ -11,6 +12,7 @@ import {
   setMapBasemap,
   setMapRelief,
   setMapBuildings,
+  setMapUncertaintyMode,
 } from './js/map/initMap.js';
 import { setupSegmentHover } from './js/map/segmentHover.js';
 import { setupProfileView } from './js/profile/profileView.js';
@@ -34,6 +36,8 @@ const mapSettingsPanelToggle = document.getElementById('map-settings-panel-toggl
 const basemapButtons = Array.from(document.querySelectorAll('.basemap-btn[data-basemap]'));
 const reliefToggle = document.getElementById('toggle-relief');
 const buildingsToggle = document.getElementById('toggle-buildings');
+const uncertButtons = Array.from(document.querySelectorAll('.uncert-picker-btn[data-uncert]'));
+document.getElementById('legend-uncert-threshold').textContent = String(UNCERTAIN_MIN_PCT);
 
 const range = GRADIENT_FILTER_MAX - GRADIENT_FILTER_MIN;
 
@@ -49,6 +53,13 @@ setupSegmentHover({ map: mapApi.map, appState, mapterhornClient });
 document.querySelectorAll('.metric-picker-btn').forEach((btn) => {
   btn.addEventListener('click', () => {
     appState.setGradientMetric(btn.dataset.metric);
+  });
+});
+
+// ── Unsichere Steigungen: gestrichelt / ausblenden / normal ─────────────
+uncertButtons.forEach((btn) => {
+  btn.addEventListener('click', () => {
+    appState.setUncertaintyMode(btn.dataset.uncert);
   });
 });
 
@@ -122,7 +133,9 @@ applyMapFilter(initial);
 setMapBasemap(mapApi.map, initial.basemap);
 setMapRelief(mapApi.map, initial.reliefEnabled);
 setMapBuildings(mapApi.map, initial.buildingsEnabled);
+setMapUncertaintyMode(mapApi.map, initial.uncertaintyMode);
 syncBasemapButtons(initial.basemap);
+syncUncertButtons(initial.uncertaintyMode);
 reliefToggle.checked = initial.reliefEnabled;
 buildingsToggle.checked = initial.buildingsEnabled;
 
@@ -132,6 +145,7 @@ let lastMax = initial.gradientFilterMax;
 let lastBasemap = initial.basemap;
 let lastRelief = initial.reliefEnabled;
 let lastBuildings = initial.buildingsEnabled;
+let lastUncertaintyMode = initial.uncertaintyMode;
 
 appState.subscribe((state) => {
   const metricChanged = state.gradientMetric !== lastMetric;
@@ -165,12 +179,26 @@ appState.subscribe((state) => {
     if (buildingsToggle.checked !== lastBuildings) buildingsToggle.checked = lastBuildings;
   }
 
+  if (state.uncertaintyMode !== lastUncertaintyMode) {
+    lastUncertaintyMode = state.uncertaintyMode;
+    setMapUncertaintyMode(mapApi.map, lastUncertaintyMode);
+    syncUncertButtons(lastUncertaintyMode);
+  }
+
   syncSliderUi(state);
 });
 
 function syncBasemapButtons(active) {
   basemapButtons.forEach((btn) => {
     btn.classList.toggle('selected', btn.dataset.basemap === active);
+  });
+}
+
+function syncUncertButtons(active) {
+  uncertButtons.forEach((btn) => {
+    const selected = btn.dataset.uncert === active;
+    btn.classList.toggle('selected', selected);
+    btn.setAttribute('aria-pressed', String(selected));
   });
 }
 
