@@ -80,6 +80,7 @@ from profile_smoothing import (
     DEFAULT_ANCHOR_RADIUS_M,
     DEFAULT_APPROACH_LAYER_MAX_LEN_M,
     DEFAULT_APPROACH_MAX_LEN_M,
+    DEFAULT_STRUCTURE_MAX_GRADE,
     WhParams,
     apply_anchors,
     support_count,
@@ -862,6 +863,8 @@ def main() -> None:
                         help="Brückenzufahrten kürzer als dies wie die Brücke interpolieren (Default 40, 0 = aus)")
     parser.add_argument("--wh-approach-layer-max-len-m", type=float, default=DEFAULT_APPROACH_LAYER_MAX_LEN_M,
                         help="dasselbe für Zufahrten mit layer > 0 (Default 120, 0 = aus)")
+    parser.add_argument("--wh-structure-max-grade-pct", type=float, default=DEFAULT_STRUCTURE_MAX_GRADE * 100,
+                        help="Interpolierte Brücken/Zufahrten steiler als dies verwerfen (Default 10)")
     parser.add_argument("--wh-anchor-gain", type=float, default=DEFAULT_ANCHOR_GAIN,
                         help="Netzkontext: Ankergewicht = gain × stützende Samples (Default 2)")
     args = parser.parse_args()
@@ -907,6 +910,7 @@ def main() -> None:
         anchor_gain=args.wh_anchor_gain,
         approach_max_len_m=args.wh_approach_max_len_m,
         approach_layer_max_len_m=args.wh_approach_layer_max_len_m,
+        structure_max_grade=args.wh_structure_max_grade_pct / 100.0,
     )
     to_metric = Transformer.from_crs("EPSG:4326", args.target_crs, always_xy=True)
     to_dem = Transformer.from_crs(args.target_crs, dem.crs, always_xy=True)
@@ -1071,20 +1075,35 @@ def main() -> None:
             known = {n: node_sum_rh[n] / node_sum_r[n] for n in vertex_set if node_sum_r.get(n, 0) > 0}
             elev = harmonic_interpolation(edges, known)
             n_ok = 0
+            max_grade = wh_params.structure_max_grade
+            n_implausible = 0
             for rec in deferred:
                 stats = decoupled_stats(rec, to_metric, elev, vertex_set, args.min_length_m)
+                if stats["wh"] is not None and abs(stats["wh"]["grade_wh_net"]) > max_grade:
+                    # Anschlussknoten auf verschiedenen Ebenen (z. B. Rampe vs. Straße
+                    # darunter): lieber kein Wert als eine erfundene Steigung.
+                    stats["wh"] = None
+                    n_implausible += 1
                 n_ok += stats["wh"] is not None
                 emit(rec, stats, False)
             n_app = 0
             for rec, stats in approaches:
                 interp = decoupled_stats(rec, to_metric, elev, vertex_set, args.min_length_m)
-                if interp["wh"] is not None:
+                own = stats["wh"]
+                # Das Bauwerk verfälscht das DEM immer Richtung "steiler" (Senke
+                # unter der Brücke). Die Interpolation zählt daher nur, wenn sie
+                # die Zufahrt flacher macht und plausibel ist.
+                if (
+                    interp["wh"] is not None
+                    and abs(interp["wh"]["grade_wh_net"]) <= max_grade
+                    and (own is None or interp["wh"]["gradient_wh"] < own["gradient_wh"])
+                ):
                     stats["wh"] = interp["wh"]
                     stats["anchored"] = True
                     n_app += 1
                 emit(rec, stats, True)
-            log.info("Brücken/Tunnel/überdeckt: %d Ways, %d davon interpoliert; Zufahrten: %d von %d interpoliert.",
-                     len(deferred), n_ok, n_app, len(approaches))
+            log.info("Brücken/Tunnel/überdeckt: %d Ways, %d davon interpoliert (%d unplausibel verworfen); "
+                     "Zufahrten: %d von %d interpoliert.", len(deferred), n_ok, n_implausible, n_app, len(approaches))
 
     if pq_writer is not None:
         pq_writer.close()

@@ -118,6 +118,7 @@ Allein die Rundung erzeugt auf z13 bei 10 m Abstand rund 1 % Steigungsrauschen, 
 | `--wh-anchor-min-support` | `3` | Netzkontext: Mindestzahl stützender Samples der Nachbarn. |
 | `--wh-approach-max-len-m` | `40` | Kürzere Ways an Brücken/Tunneln wie das Bauwerk interpolieren (`0` = aus). |
 | `--wh-approach-layer-max-len-m` | `120` | Dasselbe für Zufahrten mit `layer` > 0. |
+| `--wh-structure-max-grade-pct` | `10` | Interpolierte Brücken/Zufahrten steiler als dies gelten als unplausibel: Brücken bekommen keinen Wert, Zufahrten behalten ihr eigenes Profil. |
 
 ## Methodik
 
@@ -149,7 +150,7 @@ Deshalb sammelt der Hauptdurchlauf für jede Kreuzung (Knoten mit ≥ 2 Ways) ei
 
 Der Brückenpuffer greift außerdem nach Abstand: Endet ein Way 6 m vor einem Brückenende, ohne daran zu hängen, werden seine letzten 15 − 6 = 9 m ignoriert.
 
-Kurze Zufahrten (unter `--wh-approach-max-len-m`, mit `layer` > 0 unter `--wh-approach-layer-max-len-m`), die an einer Brücke oder einem Tunnel enden, behandelt die Pipeline wie das Bauwerk selbst: Ihre Knoten werden zusammen mit der Brücke zwischen verlässlichen Kreuzungen interpoliert. Das fängt den häufigsten Fall im Berliner Benchmark ab, nämlich Brückenenden, die in OSM ein paar Meter neben dem Widerlager liegen.
+Kurze Zufahrten (unter `--wh-approach-max-len-m`, mit `layer` > 0 unter `--wh-approach-layer-max-len-m`), die an einer Brücke oder einem Tunnel enden, behandelt die Pipeline wie das Bauwerk selbst: Ihre Knoten werden zusammen mit der Brücke zwischen verlässlichen Kreuzungen interpoliert. Das fängt den häufigsten Fall im Berliner Benchmark ab, nämlich Brückenenden, die in OSM ein paar Meter neben dem Widerlager liegen. Weil ein Bauwerk das DEM immer Richtung „steiler“ verfälscht (Senke unter der Brücke), zählt die Interpolation bei Zufahrten nur, wenn sie flacher ausfällt als das eigene Profil und unter `--wh-structure-max-grade-pct` bleibt.
 
 ### Brücken, Tunnel, überdeckte Strecken
 

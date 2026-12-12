@@ -38,6 +38,7 @@ DEFAULT_ANCHOR_MIN_SUPPORT = 3.0
 DEFAULT_ANCHOR_GAIN = 2.0
 DEFAULT_APPROACH_MAX_LEN_M = 40.0
 DEFAULT_APPROACH_LAYER_MAX_LEN_M = 120.0
+DEFAULT_STRUCTURE_MAX_GRADE = 0.10
 
 
 @dataclass(frozen=True)
@@ -59,6 +60,8 @@ class WhParams:
     # das Bauwerk zwischen verlässlichen Knoten interpoliert (0 = aus).
     approach_max_len_m: float = DEFAULT_APPROACH_MAX_LEN_M
     approach_layer_max_len_m: float = DEFAULT_APPROACH_LAYER_MAX_LEN_M
+    # Interpolierte Bauwerke/Zufahrten steiler als dies gelten als unplausibel
+    structure_max_grade: float = DEFAULT_STRUCTURE_MAX_GRADE
 
 
 def uniform_resample(mx: np.ndarray, my: np.ndarray, spacing_m: float):
