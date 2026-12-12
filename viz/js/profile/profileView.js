@@ -1,5 +1,5 @@
 import { renderHeightgraph } from './heightgraph.js';
-import { GRADIENT_METRICS } from '../state/appState.js';
+import { GRADIENT_METRICS, UNCERTAIN_MIN_PCT } from '../state/appState.js';
 
 const HIGHWAY_LABELS = {
   motorway: 'Autobahn',
@@ -527,6 +527,14 @@ function renderSegmentMeta(container, props) {
   if (props.is_bridge_or_tunnel) chips.appendChild(makeChip('Brücke/Tunnel'));
   if (props.is_bridge_adjacent) chips.appendChild(makeChip('Brücke benachbart'));
   if (props.is_implausible_grad) chips.appendChild(makeChip('Steigung unplausibel', 'warn'));
+  const uncert = readNumber(props.grade_uncert_pct);
+  if (uncert !== null) {
+    const uncertain = uncert >= UNCERTAIN_MIN_PCT;
+    const chip = makeChip(`${uncertain ? 'unsicher ' : ''}± ${uncert.toFixed(1)} %`, uncertain ? 'warn' : undefined);
+    chip.title = 'Unsicherheit der Steigung: Änderung, wenn der Weg 3 m daneben läge, '
+      + 'plus Streuung des Höhenprofils und Länge';
+    chips.appendChild(chip);
+  }
   if (props.bridge && !props.is_bridge_or_tunnel) chips.appendChild(makeChip(`Brücke: ${props.bridge}`));
   if (props.tunnel && !props.is_bridge_or_tunnel) chips.appendChild(makeChip(`Tunnel: ${props.tunnel}`));
   if (chips.childNodes.length > 0) container.appendChild(chips);

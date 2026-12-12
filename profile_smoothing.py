@@ -39,6 +39,10 @@ DEFAULT_ANCHOR_GAIN = 2.0
 DEFAULT_APPROACH_MAX_LEN_M = 40.0
 DEFAULT_APPROACH_LAYER_MAX_LEN_M = 120.0
 DEFAULT_STRUCTURE_MAX_GRADE = 0.10
+# Unsicherheit: seitliche Verschiebung für die Querempfindlichkeit und
+# Grundgenauigkeit des DGM (relativ zwischen nahen Punkten)
+DEFAULT_UNCERT_LATERAL_M = 3.0
+DEFAULT_UNCERT_DEM_SIGMA_M = 0.1
 
 
 @dataclass(frozen=True)
@@ -62,6 +66,10 @@ class WhParams:
     approach_layer_max_len_m: float = DEFAULT_APPROACH_LAYER_MAX_LEN_M
     # Interpolierte Bauwerke/Zufahrten steiler als dies gelten als unplausibel
     structure_max_grade: float = DEFAULT_STRUCTURE_MAX_GRADE
+    # Unsicherheit: Profile so weit links/rechts parallel versetzt abtasten
+    # (0 = keine Querempfindlichkeit) und Grundgenauigkeit des DGM in Metern
+    uncert_lateral_m: float = DEFAULT_UNCERT_LATERAL_M
+    uncert_dem_sigma_m: float = DEFAULT_UNCERT_DEM_SIGMA_M
 
 
 def uniform_resample(mx: np.ndarray, my: np.ndarray, spacing_m: float):
@@ -181,6 +189,93 @@ def wh_profile_metrics(
         "elevation_loss_wh_m": loss,
         "noise_rms_m": float(np.sqrt(np.mean(resid ** 2))) if resid.size else float("nan"),
     }
+
+
+def whittaker_smooth_columns(Y: np.ndarray, w: np.ndarray, lam: float) -> np.ndarray | None:
+    """
+    Wie whittaker_smooth, aber für mehrere Profile (Spalten von Y) mit
+    denselben Gewichten: eine Zerlegung, mehrere rechte Seiten.
+    """
+    Y = np.asarray(Y, dtype=float)
+    w = np.asarray(w, dtype=float)
+    n = Y.shape[0]
+    if np.count_nonzero(w > 0) < 2:
+        return None
+    Y = np.where(w[:, None] > 0, Y, 0.0)
+    if n == 2 or lam <= 0:
+        return Y.copy()
+    i = np.arange(n)
+    d_main = (i <= n - 3).astype(float) + 4.0 * ((i >= 1) & (i <= n - 2)) + (i >= 2).astype(float)
+    j = np.arange(n - 1)
+    d_off1 = -2.0 * (j <= n - 3) - 2.0 * ((j >= 1) & (j <= n - 2))
+    ab = np.zeros((3, n))
+    ab[2] = w + lam * d_main + 1e-12
+    ab[1, 1:] = lam * d_off1
+    ab[0, 2:] = lam
+    return solveh_banded(ab, w[:, None] * Y, check_finite=False)
+
+
+def lateral_offsets(xs: np.ndarray, ys: np.ndarray, offset_m: float) -> tuple[np.ndarray, np.ndarray] | None:
+    """
+    Punkte offset_m links und rechts der Linie (metrisches CRS), senkrecht zur
+    lokalen Richtung. Rückgabe (X, Y) mit Form (2, n): Zeile 0 links, Zeile 1 rechts.
+    """
+    xs = np.asarray(xs, dtype=float)
+    ys = np.asarray(ys, dtype=float)
+    n = xs.size
+    if n < 2 or offset_m <= 0:
+        return None
+    tx = np.empty(n)
+    ty = np.empty(n)
+    tx[1:-1] = xs[2:] - xs[:-2]
+    ty[1:-1] = ys[2:] - ys[:-2]
+    tx[0], ty[0] = xs[1] - xs[0], ys[1] - ys[0]
+    tx[-1], ty[-1] = xs[-1] - xs[-2], ys[-1] - ys[-2]
+    norm = np.hypot(tx, ty)
+    bad = norm <= 0
+    if bad.any():
+        gx, gy = xs[-1] - xs[0], ys[-1] - ys[0]
+        g = math.hypot(gx, gy)
+        if g <= 0:
+            return None
+        tx[bad], ty[bad], norm[bad] = gx, gy, g
+    nx = -ty / norm * offset_m
+    ny = tx / norm * offset_m
+    return np.stack([xs + nx, xs - nx]), np.stack([ys + ny, ys - ny])
+
+
+def grade_uncertainty(
+    heights: np.ndarray,
+    side_heights: np.ndarray | None,
+    weights: np.ndarray,
+    step_m: float,
+    total_len_m: float,
+    noise_rms_m: float | None,
+    params: WhParams,
+) -> dict:
+    """
+    Unsicherheit der robusten Steigung (Bruchteil, nicht Prozent).
+
+    - Querempfindlichkeit: dieselbe Kennzahl (mittlere |Steigung| des
+      geglätteten Profils) auf zwei parallel versetzten Profilen links und
+      rechts; RMS der Abweichungen vom Original. Groß an Böschungen, Mauern,
+      Trögen und Brückenrampen, klein auf gleichmäßigen Hängen.
+    - Zufall: Höhenfehler σ = √(σ_DGM² + noise_rms²) an beiden Enden,
+      √2·σ / Länge – kurze Ways sind dadurch grundsätzlich unsicherer.
+    """
+    lateral = 0.0
+    if side_heights is not None and step_m > 0:
+        side = np.asarray(side_heights, dtype=float)
+        ok = np.isfinite(heights) & np.isfinite(side).all(axis=0)
+        w = np.where(ok, weights, 0.0)
+        lam = lambda_for_cutoff(params.cutoff_m, step_m)
+        Z = whittaker_smooth_columns(np.column_stack([heights, side[0], side[1]]), w, lam)
+        if Z is not None:
+            g = np.mean(np.abs(np.diff(Z, axis=0)), axis=0) / step_m
+            lateral = math.sqrt(((g[1] - g[0]) ** 2 + (g[2] - g[0]) ** 2) / 2.0)
+    noise = noise_rms_m if noise_rms_m is not None and math.isfinite(noise_rms_m) else 0.0
+    random = math.sqrt(2.0) * math.hypot(params.uncert_dem_sigma_m, noise) / total_len_m if total_len_m > 0 else math.inf
+    return {"grade_uncert": math.hypot(lateral, random), "uncert_lateral": lateral}
 
 
 def support_count(s_u: np.ndarray, w_u: np.ndarray, s_node: float, radius_m: float) -> float:

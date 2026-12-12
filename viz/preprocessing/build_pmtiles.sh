@@ -49,7 +49,8 @@ echo ">> manby ($FORMAT) -> $PMTILES"
 #   z8-10  : + secondary, tertiary
 #   z11-12 : + residential, unclassified, living_street, pedestrian, cycleway
 #   z13    : alles außer den ausgeschlossenen Klassen (max-zoom, wird überzoomt)
-# -x tags_json: der Freitext-Tag-Blob bleibt draußen.
+# -x tags_json: der Freitext-Tag-Blob bleibt draußen; ebenso die Diagnose-
+#   Spalte uncert_lateral_pct (steckt in grade_uncert_pct).
 # --coalesce-densest-as-needed absichtlich NICHT: würde Ways zusammenlegen und
 #   die Hover-Identität pro Way zerstören.
 # -T: einheitliche Typen je Spalte (osm_id als String, weil die Viz so filtert).
@@ -66,6 +67,7 @@ uv run --project "$REPO_ROOT" manby \
   --single-precision \
   -q \
   -x tags_json \
+  -x uncert_lateral_pct \
   -T length_m:float \
   -T elevation_gain_m:float -T elevation_loss_m:float \
   -T gradient_abs_avg_pct:float -T gradient_endpoint_pct:float -T gradient_smooth_pct:float \
@@ -75,6 +77,7 @@ uv run --project "$REPO_ROOT" manby \
   -T slope_4_bwd_pct:float -T slope_4_fwd_pct:float \
   -T gradient_wh_pct:float -T grade_wh_net_pct:float -T max_grade_wh_pct:float \
   -T elevation_gain_wh_m:float -T elevation_loss_wh_m:float -T noise_rms_m:float \
+  -T grade_uncert_pct:float \
   -T osm_id:string \
   -T n_samples:int \
   -T is_implausible_grad:bool -T is_bridge_or_tunnel:bool -T is_bridge_adjacent:bool -T is_anchored:bool \

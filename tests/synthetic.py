@@ -34,6 +34,9 @@ STEP = dict(lon=(13.4150, 13.4170), lat=(52.4848, 52.4851), height_m=4.0)
 GAP = dict(lon=(13.4170, 13.4180), lat=(52.480004, 52.48060), depth_m=8.0)
 # (d) Brückenende in OSM 3 m zu früh: der Graben reicht in die 20-m-Zufahrt hinein
 GAP2 = dict(lon=(13.4135, 13.4145), lat=(52.48003, 52.48075), depth_m=8.0)
+# (e) Trog mit senkrechten Wänden (Unterführung): ein kurzer Way läuft 2 m
+#     neben der Westwand entlang – das Profil hängt davon ab, wo genau er liegt.
+TROUGH = dict(lon=(13.4185, 13.4195), lat=(52.4875, 52.4882), depth_m=6.0)
 
 
 def terrain(lon: np.ndarray, lat: np.ndarray, rng: np.random.Generator | None = None,
@@ -52,6 +55,9 @@ def terrain(lon: np.ndarray, lat: np.ndarray, rng: np.random.Generator | None = 
     h = h - np.where(in_gap, GAP["depth_m"], 0.0)
     in_gap2 = (lon >= GAP2["lon"][0]) & (lon <= GAP2["lon"][1]) & (lat >= GAP2["lat"][0]) & (lat <= GAP2["lat"][1])
     h = h - np.where(in_gap2, GAP2["depth_m"], 0.0)
+    in_trough = ((lon >= TROUGH["lon"][0]) & (lon <= TROUGH["lon"][1])
+                 & (lat >= TROUGH["lat"][0]) & (lat <= TROUGH["lat"][1]))
+    h = h - np.where(in_trough, TROUGH["depth_m"], 0.0)
     if rng is not None and noise_m > 0:
         h = h + rng.normal(0.0, noise_m, size=h.shape)
     return h
@@ -246,3 +252,40 @@ def make_pbf_links(path: Path) -> dict[str, int]:
         for i, refs, tags in ways:
             w.add_way(mutable.Way(id=i, nodes=refs, tags=tags, version=1))
     return {"L1": 102, "ramp": 112, "T": 121, "U": 123, "A": 101, "B": 103, "P": 132, "E": 131, "bridge2": 133}
+
+
+def make_pbf_uncert(path: Path) -> dict[str, int]:
+    """PBF für die Unsicherheit: Way an der Trogwand, gleich langer Vergleichs-Way, langer Way."""
+    import osmium
+    from osmium.osm import mutable
+
+    nodes: list[tuple[int, float, float]] = []
+    ways: list[tuple[int, list[int], dict]] = []
+    nid = [9000]
+
+    def node(lon, lat):
+        nid[0] += 1
+        nodes.append((nid[0], lon, lat))
+        return nid[0]
+
+    lat0 = TROUGH["lat"][0] - 10.0 / M_PER_DEG_LAT
+    lat1 = TROUGH["lat"][0] + 25.0 / M_PER_DEG_LAT
+    lats = np.linspace(lat0, lat1, 5)
+    # W: 35 m Nord-Süd, 2 m westlich der Trogwand, die letzten 25 m neben dem Trog
+    lon_w = TROUGH["lon"][0] - 2.0 / M_PER_DEG_LON
+    ways.append((201, [node(lon_w, float(la)) for la in lats], {"highway": "residential", "name": "an der Trogwand"}))
+    # V: gleiche Form 34 m weiter westlich, ebenes Gelände
+    lon_v = TROUGH["lon"][0] - 36.0 / M_PER_DEG_LON
+    ways.append((202, [node(lon_v, float(la)) for la in lats], {"highway": "residential", "name": "Vergleich"}))
+    # L: 1,3 km Ost-West im Norden, weit weg von allem
+    lons = np.linspace(13.380, 13.400, 40)
+    ways.append((203, [node(float(lo), 52.4950) for lo in lons], {"highway": "secondary", "name": "lang"}))
+
+    if path.exists():
+        path.unlink()
+    with osmium.SimpleWriter(str(path)) as w:
+        for i, lo, la in sorted(nodes):
+            w.add_node(mutable.Node(id=i, location=(lo, la), version=1))
+        for i, refs, tags in ways:
+            w.add_way(mutable.Way(id=i, nodes=refs, tags=tags, version=1))
+    return {"wall": 201, "control": 202, "long": 203}

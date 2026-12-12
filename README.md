@@ -49,6 +49,8 @@ Das Tool schreibt immer eine CSV mit den Höhenmetriken und kann zusätzlich Geo
 | `elevation_gain_wh_m` / `elevation_loss_wh_m` | Auf-/Abstieg auf dem geglätteten Profil mit Hysterese (`--gain-hysteresis-m`). |
 | `noise_rms_m` | Streuung des Roh-Profils um die Glättung – Hinweis auf DEM-Rauschen oder Fehllage der Geometrie. |
 | `is_anchored` | `1`, wenn ein kurzer Way an den Höhen seiner Nachbarn verankert oder als Brückenzufahrt interpoliert wurde (siehe Netzkontext). |
+| `grade_uncert_pct` | **Unsicherheit** der robusten Steigung in Prozentpunkten (±): Querempfindlichkeit, Profilstreuung und Länge (siehe Methodik). Leer bei interpolierten Brücken und Zufahrten. |
+| `uncert_lateral_pct` | Anteil der Querempfindlichkeit an `grade_uncert_pct` (nur zur Diagnose, nicht in den Kacheln). |
 
 ### Welche Spalte für was?
 
@@ -58,7 +60,7 @@ Das Tool schreibt immer eine CSV mit den Höhenmetriken und kann zusätzlich Geo
 | Richtung zählt (bergauf/bergab) | `grade_wh_net_pct` |
 | Steilstes Stück (Rad) | `max_grade_wh_pct` |
 | Vergleich mit alten Auswertungen | `gradient_smooth_pct` / `gradient_abs_avg_pct` |
-| Datenqualität prüfen | `noise_rms_m` |
+| Datenqualität prüfen | `grade_uncert_pct`, `noise_rms_m` |
 
 `compare_variants.py` vergleicht die Metriken über mehrere Runs (DEM, Zoom, Glättung) und gegen OSM-`incline`-Tags. `find_outliers.py` listet kurze, steile Ways mit OSM-Links und Kategorien (Brückennähe, service-Art, layer …).
 
@@ -119,6 +121,8 @@ Allein die Rundung erzeugt auf z13 bei 10 m Abstand rund 1 % Steigungsrauschen, 
 | `--wh-approach-max-len-m` | `40` | Kürzere Ways an Brücken/Tunneln wie das Bauwerk interpolieren (`0` = aus). |
 | `--wh-approach-layer-max-len-m` | `120` | Dasselbe für Zufahrten mit `layer` > 0. |
 | `--wh-structure-max-grade-pct` | `10` | Interpolierte Brücken/Zufahrten steiler als dies gelten als unplausibel: Brücken bekommen keinen Wert, Zufahrten behalten ihr eigenes Profil. |
+| `--uncert-lateral-m` | `3` | Unsicherheit: Profile so weit links und rechts parallel versetzt abtasten (`0` = nur Länge und Streuung). |
+| `--uncert-dem-sigma-m` | `0.1` | Unsicherheit: Grundgenauigkeit des DGM zwischen nahen Punkten in Metern. |
 
 ## Methodik
 
@@ -152,6 +156,15 @@ Der Brückenpuffer greift außerdem nach Abstand: Endet ein Way 6 m vor einem Br
 
 Kurze Zufahrten (unter `--wh-approach-max-len-m`, mit `layer` > 0 unter `--wh-approach-layer-max-len-m`), die an einer Brücke oder einem Tunnel enden, behandelt die Pipeline wie das Bauwerk selbst: Ihre Knoten werden zusammen mit der Brücke zwischen verlässlichen Kreuzungen interpoliert. Das fängt den häufigsten Fall im Berliner Benchmark ab, nämlich Brückenenden, die in OSM ein paar Meter neben dem Widerlager liegen. Weil ein Bauwerk das DEM immer Richtung „steiler“ verfälscht (Senke unter der Brücke), zählt die Interpolation bei Zufahrten nur, wenn sie flacher ausfällt als das eigene Profil und unter `--wh-structure-max-grade-pct` bleibt.
 
+### Unsicherheit
+
+Nicht jede Steigung ist gleich belastbar. `grade_uncert_pct` schätzt, um wie viele Prozentpunkte der robuste Wert danebenliegen kann, und setzt sich aus zwei Teilen zusammen:
+
+- **Querempfindlichkeit**: Das Profil wird zusätzlich `--uncert-lateral-m` Meter links und rechts parallel versetzt abgetastet und genauso geglättet. Wie stark sich die Kennzahl dabei ändert, sagt, wie sehr der Wert an der genauen Lage der OSM-Geometrie hängt. Groß wird das an Böschungen, Stützmauern, Trögen und Brückenrampen; auf einem gleichmäßigen Hang bleibt es klein, weil sich alle drei Profile nur parallel verschieben. Im synthetischen Test zeigt ein 35-m-Way 2 m neben der Wand eines 6 m tiefen Trogs ein ebenes Profil, aber ± 8 %.
+- **Zufall**: Höhenfehler an beiden Enden, √(σ_DGM² + `noise_rms_m`²), verteilt auf die Länge: √2 · σ / Länge. Ein sauberer 20-m-Way kommt damit auf etwa ± 0,8 %, ein 500-m-Way auf weniger als ± 0,1 %.
+
+Beide Teile werden quadratisch addiert. Für kurze Ways, die an den Nachbarhöhen verankert wurden, gilt weiter die Unsicherheit des eigenen Profils: Sie beschreibt, wie unübersichtlich das DGM an dieser Stelle ist. Interpolierte Brücken und Zufahrten haben keinen eigenen Wert.
+
 ### Brücken, Tunnel, überdeckte Strecken
 
 Das DEM zeigt dort das Gelände unter bzw. über dem Bauwerk. Die klassischen Spalten bleiben 0. Für die Whittaker-Spalten werden die Knoten der entkoppelten Ways zwischen den Höhen der Anschluss-Ways interpoliert (harmonische Interpolation je Zusammenhangskomponente, für eine einfache Kette linear entlang der Strecke). GraphHopper und openrouteservice interpolieren Brücken und Tunnel ebenso.
@@ -167,6 +180,7 @@ Pass 1 zählt die Ways und sammelt die Endknoten entkoppelter Ways, Pass 2 samme
 In der Viz:
 - Metrik **„Robust"** färbt nach `gradient_wh_pct`. Sie ist Standard, sobald neue Kacheln geladen sind (per `data/regions.json` oder `?pmtiles=`); die alten v02-Kacheln haben sie nicht.
 - Ways ohne Wert in der gewählten Metrik sind **grau** statt als 0 % eingefärbt.
+- Ways mit `grade_uncert_pct` ab 2 Prozentpunkten (`UNCERTAIN_MIN_PCT` in `viz/js/state/appState.js`) sind **gestrichelt** und blasser. In der Legende lassen sie sich auch ausblenden oder normal zeichnen; das Panel zeigt beim Überfahren „± x %“.
 - Das Live-Profil nutzt Mapterhorn z14 bilinear, also dieselbe Stufe wie die Pipeline.
 - `?pmtiles=<url>` (auch mehrere, kommagetrennt) zeigt beliebige Archive an, z. B. ein frisch gebautes Tileset aus dem Bucket.
 

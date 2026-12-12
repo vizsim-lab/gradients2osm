@@ -2,6 +2,8 @@
 // vector source for the gradient ways. The PMTiles protocol is registered
 // once on the global maplibregl singleton.
 
+import { UNCERTAIN_MIN_PCT } from '../state/appState.js';
+
 const POSITRON_STYLE_URL = 'https://tiles.openfreemap.org/styles/positron';
 
 // Registered gradient regions — one PMTiles archive per Bundesland. MapLibre
@@ -117,10 +119,15 @@ const MAIN_LAYER_BASE_FILTER = [
   true,
 ];
 
+// Ways, deren Steigung unsicher ist (grade_uncert_pct ≥ Schwelle). Alte
+// Kacheln ohne die Spalte gelten als sicher.
+const UNCERTAIN_EXPR = ['>=', ['to-number', ['get', 'grade_uncert_pct'], 0], UNCERTAIN_MIN_PCT];
+
 const SOURCE_LAYER = 'ways';
 const sourceIdFor = (regionId) => `gradients-${regionId}`;
 const layerIds = (regionId) => ({
   main: `gradients-${regionId}-ways`,
+  uncertain: `gradients-${regionId}-uncertain`,
   hover: `gradients-${regionId}-hover`,
   pin: `gradients-${regionId}-pinned`,
   arrow: `gradients-${regionId}-arrows-fwd`,
@@ -132,13 +139,19 @@ const REGION_LAYER_IDS = GRADIENT_REGIONS.reduce(
   (acc, region) => {
     const ids = layerIds(region.id);
     acc.main.push(ids.main);
+    acc.uncertain.push(ids.uncertain);
     acc.hover.push(ids.hover);
     acc.pin.push(ids.pin);
     acc.arrow.push(ids.arrow);
     return acc;
   },
-  { main: [], hover: [], pin: [], arrow: [] },
+  { main: [], uncertain: [], hover: [], pin: [], arrow: [] },
 );
+
+// Aktueller Wertebereich-Filter (Legenden-Slider) und Umgang mit unsicheren
+// Ways – beides fließt in die Filter der Haupt- und der Unsicher-Ebene ein.
+let currentRangeFilter = null;
+let currentUncertaintyMode = 'dashed';
 
 const SAMPLE_SOURCE_ID = 'gradients-sample';
 const SAMPLE_LAYER_ID = 'gradients-sample-marker';
@@ -185,6 +198,7 @@ const CUSTOM_LAYER_IDS = new Set([
   BUILDINGS_LAYER_ID,
   SAMPLE_LAYER_ID,
   ...REGION_LAYER_IDS.main,
+  ...REGION_LAYER_IDS.uncertain,
   ...REGION_LAYER_IDS.hover,
   ...REGION_LAYER_IDS.pin,
   ...REGION_LAYER_IDS.arrow,
@@ -430,25 +444,43 @@ function addGradientLayers(map, regionUrls) {
         // Hide residentials/etc. below z11.5 — keeps the overview view
         // legible at zoom 9–11. Hover/pin/arrow layers don't get this filter
         // so a pinned residential stays visible even after zooming out.
-        filter: MAIN_LAYER_BASE_FILTER,
+        filter: mainFilter(MAIN_LAYER_BASE_FILTER, currentUncertaintyMode),
         layout: { 'line-cap': 'round', 'line-join': 'round' },
         paint: {
           'line-color': buildGradientColorExpression(),
-          'line-width': [
-            'interpolate',
-            ['exponential', 1.6],
-            ['zoom'],
-            9, 1.6,
-            13, 1.8,
-            15, 3,
-            17, 6,
-          ],
+          'line-width': MAIN_LINE_WIDTH,
           'line-opacity': [
             'interpolate', ['linear'], ['zoom'],
             9, 0.85,
             12, 0.9,
             14, 0.95,
           ],
+        },
+      },
+      firstLabelLayer,
+    );
+  });
+
+  // Unsichere Ways: gleiche Farbe, aber gestrichelt und etwas blasser, damit
+  // eine steile Scheinsteigung nicht wie ein gesicherter Wert aussieht.
+  GRADIENT_REGIONS.forEach((region) => {
+    map.addLayer(
+      {
+        id: layerIds(region.id).uncertain,
+        type: 'line',
+        source: sourceIdFor(region.id),
+        'source-layer': SOURCE_LAYER,
+        filter: ['all', MAIN_LAYER_BASE_FILTER, UNCERTAIN_EXPR],
+        layout: {
+          'line-cap': 'butt',
+          'line-join': 'round',
+          visibility: currentUncertaintyMode === 'dashed' ? 'visible' : 'none',
+        },
+        paint: {
+          'line-color': buildGradientColorExpression(),
+          'line-width': MAIN_LINE_WIDTH,
+          'line-opacity': 0.7,
+          'line-dasharray': [1.6, 1.3],
         },
       },
       firstLabelLayer,
@@ -572,6 +604,50 @@ function addGradientLayers(map, regionUrls) {
   });
 }
 
+const MAIN_LINE_WIDTH = [
+  'interpolate',
+  ['exponential', 1.6],
+  ['zoom'],
+  9, 1.6,
+  13, 1.8,
+  15, 3,
+  17, 6,
+];
+
+// Hauptebene: im Modus „gestrichelt“ und „ausblenden“ ohne die unsicheren Ways.
+function mainFilter(base, mode) {
+  return mode === 'normal' ? base : ['all', base, ['!', UNCERTAIN_EXPR]];
+}
+
+function applyGradientFilters(map) {
+  const base = currentRangeFilter ?? MAIN_LAYER_BASE_FILTER;
+  const pairs = [
+    ...REGION_LAYER_IDS.main.map((id) => [id, mainFilter(base, currentUncertaintyMode)]),
+    ...REGION_LAYER_IDS.uncertain.map((id) => [id, ['all', base, UNCERTAIN_EXPR]]),
+  ];
+  for (const [layerId, filter] of pairs) {
+    if (!map.getLayer(layerId)) continue;
+    try {
+      map.setFilter(layerId, filter);
+    } catch (err) {
+      // eslint-disable-next-line no-console
+      console.error('[gradients] setFilter failed', layerId, filter, err);
+    }
+  }
+}
+
+// mode: 'dashed' (gestrichelt, Default), 'hidden' (ausblenden) oder 'normal'.
+export function setMapUncertaintyMode(map, mode) {
+  if (!map) return;
+  currentUncertaintyMode = mode;
+  for (const layerId of REGION_LAYER_IDS.uncertain) {
+    if (map.getLayer(layerId)) {
+      map.setLayoutProperty(layerId, 'visibility', mode === 'dashed' ? 'visible' : 'none');
+    }
+  }
+  applyGradientFilters(map);
+}
+
 function buildGradientColorExpression(metric = 'gradient_smooth_pct') {
   const ramp = [
     'interpolate',
@@ -590,7 +666,7 @@ function buildGradientColorExpression(metric = 'gradient_smooth_pct') {
 export function setMapGradientMetric(map, metric) {
   if (!map) return;
   const expr = buildGradientColorExpression(metric);
-  for (const layerId of REGION_LAYER_IDS.main) {
+  for (const layerId of [...REGION_LAYER_IDS.main, ...REGION_LAYER_IDS.uncertain]) {
     if (map.getLayer(layerId)) {
       map.setPaintProperty(layerId, 'line-color', expr);
     }
@@ -618,15 +694,8 @@ export function setMapGradientFilter(map, { metric, min, max, legendMax }) {
     filter = ['all', ...clauses];
   }
 
-  for (const layerId of REGION_LAYER_IDS.main) {
-    if (!map.getLayer(layerId)) continue;
-    try {
-      map.setFilter(layerId, filter);
-    } catch (err) {
-      // eslint-disable-next-line no-console
-      console.error('[gradients] setFilter failed', layerId, filter, err);
-    }
-  }
+  currentRangeFilter = filter;
+  applyGradientFilters(map);
 }
 
 // ── Basemap / terrain / building toggles ────────────────────────────────
@@ -731,7 +800,8 @@ function findFirstSymbolLayer(map) {
   return undefined;
 }
 
-export const GRADIENTS_MAIN_LAYER_IDS = REGION_LAYER_IDS.main;
+// Für Hover/Klick zählen beide Ebenen, auf denen Ways gezeichnet werden.
+export const GRADIENTS_MAIN_LAYER_IDS = [...REGION_LAYER_IDS.main, ...REGION_LAYER_IDS.uncertain];
 export const GRADIENTS_HOVER_LAYER_IDS = REGION_LAYER_IDS.hover;
 export const GRADIENTS_PIN_LAYER_IDS = REGION_LAYER_IDS.pin;
 export { GRADIENT_COLOR_STOPS, GRADIENT_REGIONS };

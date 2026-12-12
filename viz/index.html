@@ -202,6 +202,16 @@
           <span>20&nbsp;%+</span>
         </div>
         <div class="legend-missing"><span class="legend-missing-swatch"></span>kein Wert in dieser Metrik</div>
+        <div class="legend-uncert">
+          <span class="legend-uncert-label" title="Unsicherheit der Steigung: wie stark sich der Wert ändern würde, wenn der Weg 3 m daneben läge, plus Streuung des Höhenprofils und Länge">
+            <span class="legend-uncert-swatch"></span><span>unsicher (± ≥ <span id="legend-uncert-threshold">2</span>&nbsp;%)</span>
+          </span>
+          <div class="uncert-picker" role="group" aria-label="Unsichere Steigungen">
+            <button type="button" class="uncert-picker-btn" data-uncert="dashed">gestrichelt</button>
+            <button type="button" class="uncert-picker-btn" data-uncert="hidden">ausblenden</button>
+            <button type="button" class="uncert-picker-btn" data-uncert="normal">normal</button>
+          </div>
+        </div>
         <div class="legend-filter-readout">
           <span id="legend-filter-text">alle Steigungen</span>
           <button id="legend-filter-reset" type="button" class="legend-filter-reset" hidden>Zurücksetzen</button>

@@ -34,6 +34,13 @@ export const GRADIENT_FILTER_STEP = 0.5;
 export const BASEMAPS = ['positron', 'osm', 'satellite'];
 const DEFAULT_BASEMAP = 'positron';
 
+// Unsicherheit der Steigung (Spalte grade_uncert_pct, ± Prozentpunkte). Ab
+// dieser Schwelle gilt ein Way als unsicher; die Karte zeichnet ihn dann je
+// nach Modus gestrichelt, blendet ihn aus oder zeichnet ihn normal.
+export const UNCERTAIN_MIN_PCT = 2;
+export const UNCERTAINTY_MODES = ['dashed', 'hidden', 'normal'];
+const DEFAULT_UNCERTAINTY_MODE = 'dashed';
+
 export function createAppState({ gradientMetric } = {}) {
   let state = {
     pinnedSegments: [],
@@ -63,6 +70,7 @@ export function createAppState({ gradientMetric } = {}) {
     basemap: DEFAULT_BASEMAP,
     reliefEnabled: false,
     buildingsEnabled: false,
+    uncertaintyMode: DEFAULT_UNCERTAINTY_MODE,
   };
 
   const subscribers = new Set();
@@ -331,6 +339,12 @@ export function createAppState({ gradientMetric } = {}) {
       const next = Boolean(enabled);
       if (state.reliefEnabled === next) return;
       update({ reliefEnabled: next });
+    },
+
+    setUncertaintyMode(mode) {
+      if (!UNCERTAINTY_MODES.includes(mode)) return;
+      if (state.uncertaintyMode === mode) return;
+      update({ uncertaintyMode: mode });
     },
 
     setBuildingsEnabled(enabled) {

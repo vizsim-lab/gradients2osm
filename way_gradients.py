@@ -16,6 +16,9 @@ Whittaker-Variante (neu, siehe profile_smoothing.py):
   (mit Hysterese), noise_rms_m (Streuung des Rohprofils um die Glättung).
 - Brücken/Tunnel/überdeckte Ways bekommen interpolierte Werte zwischen den
   Anschluss-Ways statt 0 (siehe bridges.py).
+- grade_uncert_pct: Unsicherheit der robusten Steigung in Prozentpunkten aus
+  Querempfindlichkeit (Profile --uncert-lateral-m links/rechts versetzt,
+  Anteil in uncert_lateral_pct), Profilstreuung und Länge.
 
 Steigungs-Klassen-Anteile (slope_1..4_{fwd,bwd}_pct) werden wie bisher auf
 dem Savitzky-Golay-Profil berechnet.
@@ -81,8 +84,12 @@ from profile_smoothing import (
     DEFAULT_APPROACH_LAYER_MAX_LEN_M,
     DEFAULT_APPROACH_MAX_LEN_M,
     DEFAULT_STRUCTURE_MAX_GRADE,
+    DEFAULT_UNCERT_DEM_SIGMA_M,
+    DEFAULT_UNCERT_LATERAL_M,
     WhParams,
     apply_anchors,
+    grade_uncertainty,
+    lateral_offsets,
     support_count,
     uniform_resample,
     wh_profile_metrics,
@@ -139,6 +146,13 @@ WH_FIELDS = (
     "noise_rms_m",
 )
 
+# Unsicherheit der robusten Steigung in Prozentpunkten (gesamt und nur der
+# Anteil aus der Querempfindlichkeit), siehe profile_smoothing.grade_uncertainty.
+UNCERT_FIELDS = (
+    "grade_uncert_pct",
+    "uncert_lateral_pct",
+)
+
 CSV_HEADER = [
     "osm_id",
     "length_m",
@@ -154,6 +168,7 @@ CSV_HEADER = [
     "is_implausible_grad",
     *WH_FIELDS,
     "is_anchored",
+    *UNCERT_FIELDS,
 ]
 
 # OSM-Tags, die als eigene Spalten im Geo-Output auftauchen.
@@ -183,6 +198,7 @@ _FLOAT_COLS = (
     "elevation_loss_m",
     *_LADOT_FIELDS,
     *WH_FIELDS,
+    *UNCERT_FIELDS,
 )
 
 PARQUET_FIELDS: list[tuple[str, pa.DataType]] = [
@@ -354,16 +370,17 @@ def _wh_block(
     params: WhParams,
     mask_first_m: float,
     mask_last_m: float,
-) -> tuple[dict | None, dict | None]:
+) -> tuple[dict | None, dict | None, dict | None]:
     """
     Whittaker-Profil: gleichmäßig abtasten, Gewichte setzen, glätten.
 
     mask_first_m/mask_last_m: so viele Meter am Anfang/Ende bekommen Gewicht 0
-    (Brückenanschluss). Gibt (Kennzahlen, Rohdaten fürs spätere Verankern) zurück.
+    (Brückenanschluss). Gibt (Kennzahlen, Rohdaten fürs spätere Verankern,
+    Unsicherheit) zurück.
     """
     xs_u, ys_u, s_u, step_u, _ = uniform_resample(mx, my, params.spacing_m)
     if step_u <= 0:
-        return None, None
+        return None, None, None
     ux, uy = to_dem.transform(xs_u, ys_u)
     h_u = dem.sample_points(np.asarray(ux), np.asarray(uy))
     finite = np.isfinite(h_u)
@@ -380,8 +397,17 @@ def _wh_block(
         if mask_last_m > 0:
             w_u[-1] = 0.0
     m = wh_profile_metrics(h_u, w_u, step_u, total_len, params)
-    raw = {"h": h_u, "w": w_u, "s": s_u, "step": step_u} if m is not None else None
-    return m, raw
+    if m is None:
+        return None, None, None
+    raw = {"h": h_u, "w": w_u, "s": s_u, "step": step_u}
+    side = None
+    offsets = lateral_offsets(xs_u, ys_u, params.uncert_lateral_m)
+    if offsets is not None:
+        # eigener Aufruf, damit die Höhen des Originalprofils unverändert bleiben
+        lx, ly = to_dem.transform(offsets[0].ravel(), offsets[1].ravel())
+        side = dem.sample_points(np.asarray(lx), np.asarray(ly)).reshape(2, -1)
+    uncert = grade_uncertainty(h_u, side, w_u, step_u, total_len, m["noise_rms_m"], params)
+    return m, raw, uncert
 
 
 def compute_way_stats(
@@ -438,6 +464,7 @@ def compute_way_stats(
         "ladot_bins": {f: None for f in _LADOT_FIELDS},
         "wh": None,
         "wh_raw": None,
+        "uncert": None,
         "node_elev": {},
     }
 
@@ -449,7 +476,7 @@ def compute_way_stats(
         buf = wh_params.bridge_buffer_m
         mask_first = wh_mask_first_m if wh_mask_first_m is not None else (buf if drop_first_height else 0.0)
         mask_last = wh_mask_last_m if wh_mask_last_m is not None else (buf if drop_last_height else 0.0)
-        wh, raw = _wh_block(mx, my, total_len, dem, to_dem, wh_params, mask_first, mask_last)
+        wh, raw, uncert = _wh_block(mx, my, total_len, dem, to_dem, wh_params, mask_first, mask_last)
         if wh is not None:
             result["wh_raw"] = raw
             if len(query_node_idx):
@@ -463,6 +490,7 @@ def compute_way_stats(
                     )
             if total_len >= min_length_m:
                 result["wh"] = wh
+                result["uncert"] = uncert
 
     # --- Klassische Metriken (unverändert) ----------------------------------
     sx, sy = to_dem.transform(mx_r, my_r)
@@ -665,6 +693,7 @@ def spatial_order(records: list[WayRecord], zoom: int = 14) -> np.ndarray:
 def build_row(rec: WayRecord, stats: dict, is_bridge_adjacent: bool) -> dict:
     pct = lambda v: None if v is None else v * 100.0  # noqa: E731
     wh = stats.get("wh") or {}
+    uncert = stats.get("uncert") or {}
     row = {
         "osm_id": rec.osm_id,
         "length_m": stats["length_m"],
@@ -685,6 +714,8 @@ def build_row(rec: WayRecord, stats: dict, is_bridge_adjacent: bool) -> dict:
         "elevation_loss_wh_m": wh.get("elevation_loss_wh_m"),
         "noise_rms_m": wh.get("noise_rms_m"),
         "is_anchored": bool(stats.get("anchored", False)),
+        "grade_uncert_pct": pct(uncert.get("grade_uncert")),
+        "uncert_lateral_pct": pct(uncert.get("uncert_lateral")),
     }
     return row
 
@@ -708,7 +739,8 @@ def csv_cells(row: dict) -> list:
             int(row["is_implausible_grad"]),
         ]
     new = [fmt(row[f], 2 if f == "noise_rms_m" else 1) for f in WH_FIELDS]
-    return [row["osm_id"], *old, *new, int(row["is_anchored"])]
+    uncert = [fmt(row[f], 1) for f in UNCERT_FIELDS]
+    return [row["osm_id"], *old, *new, int(row["is_anchored"]), *uncert]
 
 
 def parquet_row(row: dict, tags: dict | None) -> dict:
@@ -867,6 +899,10 @@ def main() -> None:
                         help="Interpolierte Brücken/Zufahrten steiler als dies verwerfen (Default 10)")
     parser.add_argument("--wh-anchor-gain", type=float, default=DEFAULT_ANCHOR_GAIN,
                         help="Netzkontext: Ankergewicht = gain × stützende Samples (Default 2)")
+    parser.add_argument("--uncert-lateral-m", type=float, default=DEFAULT_UNCERT_LATERAL_M,
+                        help="Unsicherheit: Profile so weit links/rechts versetzt abtasten (Default 3, 0 = nur Länge/Streuung)")
+    parser.add_argument("--uncert-dem-sigma-m", type=float, default=DEFAULT_UNCERT_DEM_SIGMA_M,
+                        help="Unsicherheit: Grundgenauigkeit des DGM zwischen nahen Punkten in m (Default 0,1)")
     args = parser.parse_args()
 
     if args.smooth_window < 3 or args.smooth_window % 2 == 0:
@@ -911,6 +947,8 @@ def main() -> None:
         approach_max_len_m=args.wh_approach_max_len_m,
         approach_layer_max_len_m=args.wh_approach_layer_max_len_m,
         structure_max_grade=args.wh_structure_max_grade_pct / 100.0,
+        uncert_lateral_m=args.uncert_lateral_m,
+        uncert_dem_sigma_m=args.uncert_dem_sigma_m,
     )
     to_metric = Transformer.from_crs("EPSG:4326", args.target_crs, always_xy=True)
     to_dem = Transformer.from_crs(args.target_crs, dem.crs, always_xy=True)
@@ -1100,6 +1138,9 @@ def main() -> None:
                 ):
                     stats["wh"] = interp["wh"]
                     stats["anchored"] = True
+                    # Wert stammt aus der Interpolation, nicht aus dem eigenen
+                    # Profil – dessen Unsicherheit sagt darüber nichts aus.
+                    stats["uncert"] = None
                     n_app += 1
                 emit(rec, stats, True)
             log.info("Brücken/Tunnel/überdeckt: %d Ways, %d davon interpoliert (%d unplausibel verworfen); "

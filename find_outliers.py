@@ -75,6 +75,9 @@ def build_report(runs: dict[str, pd.DataFrame], metric: str, max_len: float, min
         "highway=service": steep["highway"].eq("service"),
         "mit layer/level/covered": layer.notna() | level.notna() | covered.notna(),
     }
+    if "grade_uncert_pct" in steep.columns:
+        for t in (2.0, 3.0):
+            cats[f"unsicher (± ≥ {t:g} %)"] = steep["grade_uncert_pct"].fillna(0.0) >= t
     out.append(f"Kategorien der {len(steep):,} Kandidaten im Run `{ref_name}`:\n")
     out.append("| Kategorie | Anzahl | Anteil |")
     out.append("|---|---|---|")
@@ -87,8 +90,8 @@ def build_report(runs: dict[str, pd.DataFrame], metric: str, max_len: float, min
 
     steep = steep.sort_values(metric, ascending=False).head(top)
     out.append(f"Die {len(steep)} steilsten Kandidaten (Werte in %, Länge in m):\n")
-    out.append("| Way | highway | Länge | " + " | ".join(names) + " | Rauschen m | Hinweise |")
-    out.append("|---|---|---|" + "---|" * len(names) + "---|---|")
+    out.append("| Way | highway | Länge | " + " | ".join(names) + " | ± % | Rauschen m | Hinweise |")
+    out.append("|---|---|---|" + "---|" * len(names) + "---|---|---|")
     for osm_id, row in steep.iterrows():
         notes = []
         if bool(row.get("is_bridge_adjacent", False)):
@@ -106,9 +109,11 @@ def build_report(runs: dict[str, pd.DataFrame], metric: str, max_len: float, min
             vals.append(f"{v:.1f}" if v is not None and pd.notna(v) else "–")
         noise = row.get("noise_rms_m")
         noise_str = f"{noise:.2f}" if noise is not None and pd.notna(noise) else "–"
+        unc = row.get("grade_uncert_pct")
+        unc_str = f"{unc:.1f}" if unc is not None and pd.notna(unc) else "–"
         out.append(
             f"| [{osm_id}]({LINK.format(osm_id)}) | {hw} | {row['length_m']:.0f} | "
-            + " | ".join(vals) + f" | {noise_str} | " + ", ".join(notes) + " |"
+            + " | ".join(vals) + f" | {unc_str} | {noise_str} | " + ", ".join(notes) + " |"
         )
     out.append("")
     return "\n".join(out)
