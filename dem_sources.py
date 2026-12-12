@@ -423,12 +423,18 @@ class MapterhornDem:
         tx = corners_x // ts
         ty = corners_y // ts
         keys = tx * (2 ** z) + ty
-        for key in np.unique(keys):
-            sel = keys == key
-            tile = self._tile(z, int(key // (2 ** z)), int(key % (2 ** z)))
-            if tile is None:
-                continue
-            values[sel] = tile[corners_y[sel] % ts, corners_x[sel] % ts]
+        if keys.size and keys.min() == keys.max():  # häufigster Fall: eine Kachel
+            key = int(keys.flat[0])
+            tile = self._tile(z, key // (2 ** z), key % (2 ** z))
+            if tile is not None:
+                values = tile[corners_y % ts, corners_x % ts].astype(np.float64)
+        else:
+            for key in np.unique(keys):
+                sel = keys == key
+                tile = self._tile(z, int(key // (2 ** z)), int(key % (2 ** z)))
+                if tile is None:
+                    continue
+                values[sel] = tile[corners_y[sel] % ts, corners_x[sel] % ts]
         weights = np.stack([(1 - fx) * (1 - fy), fx * (1 - fy), (1 - fx) * fy, fx * fy])
         valid = np.isfinite(values)
         wsum = np.where(valid, weights, 0.0).sum(axis=0)

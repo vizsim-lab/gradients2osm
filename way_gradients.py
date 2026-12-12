@@ -49,6 +49,7 @@ import logging
 import math
 from collections import defaultdict
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -277,11 +278,16 @@ def savgol_smooth(
         values = np.interp(x, x[finite], values[finite])
 
     half = window // 2
+    padded = np.pad(values, half, mode="edge")
+    return np.convolve(padded, _savgol_coeffs(window, polyorder)[::-1], mode="valid")
+
+
+@lru_cache(maxsize=16)
+def _savgol_coeffs(window: int, polyorder: int) -> np.ndarray:
+    half = window // 2
     xx = np.arange(-half, half + 1, dtype=float)
     A = np.vander(xx, polyorder + 1, increasing=True)
-    coeffs = np.linalg.pinv(A)[0]
-    padded = np.pad(values, half, mode="edge")
-    return np.convolve(padded, coeffs[::-1], mode="valid")
+    return np.linalg.pinv(A)[0]
 
 
 def resample_line(
@@ -842,8 +848,6 @@ def main() -> None:
     to_dem = Transformer.from_crs(args.target_crs, dem.crs, always_xy=True)
 
     total_ways, decoupled_endnodes = count_relevant_ways(args.pbf)
-    endnode_arr = np.fromiter(decoupled_endnodes, dtype=np.int64, count=len(decoupled_endnodes))
-    endnode_arr.sort()
 
     collect_tags = args.out_parquet is not None or args.out_fgb is not None
     log.info("Lese Geometrien aus %s ...", args.pbf)
@@ -888,8 +892,7 @@ def main() -> None:
                     continue
                 drop_first = int(rec.node_ids[0]) in decoupled_endnodes
                 drop_last = int(rec.node_ids[-1]) in decoupled_endnodes
-                query_idx = np.nonzero(np.isin(rec.node_ids, endnode_arr, assume_unique=False))[0] \
-                    if endnode_arr.size else ()
+                query_idx = [i for i, n in enumerate(rec.node_ids.tolist()) if n in decoupled_endnodes]
                 stats = compute_way_stats(
                     rec.coords, dem, to_dem, to_metric, args.resample_m,
                     min_length_m=args.min_length_m,

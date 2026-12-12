@@ -87,7 +87,9 @@ jobs:
       - name: OSM-Extrakt (Geofabrik)
         run: |
           mkdir -p input output
-          pipeline/fetch.sh "https://download.geofabrik.de/${{ matrix.geofabrik }}-latest.osm.pbf" input/region.osm.pbf
+          # Geofabrik legt jede Region in einen eigenen Ordner: …/germany/berlin/berlin-latest.osm.pbf
+          G="${{ matrix.geofabrik }}"
+          pipeline/fetch.sh "https://download.geofabrik.de/${G}/${G##*/}-latest.osm.pbf" input/region.osm.pbf
           osmium tags-filter input/region.osm.pbf w/highway -o input/highways.osm.pbf --overwrite
           rm input/region.osm.pbf
 

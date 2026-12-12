@@ -44,7 +44,7 @@ jobs:
       - name: OSM Berlin (Geofabrik)
         run: |
           mkdir -p input output
-          pipeline/fetch.sh https://download.geofabrik.de/europe/germany/berlin-latest.osm.pbf input/berlin.osm.pbf
+          pipeline/fetch.sh https://download.geofabrik.de/europe/germany/berlin/berlin-latest.osm.pbf input/berlin.osm.pbf
           osmium tags-filter input/berlin.osm.pbf w/highway -o input/highways.osm.pbf --overwrite
 
       - name: Höhendaten z14 und z15 (Mapterhorn)
