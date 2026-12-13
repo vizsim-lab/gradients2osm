@@ -1,6 +1,7 @@
 name: Steigungen rechnen
 
-# Pro Region: Geofabrik-Extrakt → Mapterhorn-Ausschnitt → way_gradients.py →
+# Pro Region: OSM-Extrakt (Vorrat im Actions-Cache, neu von Geofabrik erst nach
+# 7 Tagen) → Mapterhorn-Ausschnitt → way_gradients.py →
 # GeoParquet. Danach: zusammenführen, doppelte Grenz-Ways entfernen, mit manby
 # ein MLT-PMTiles bauen, optional in den B2-Bucket laden und/oder zusammen mit
 # der Viz auf GitHub Pages veröffentlichen (Settings → Pages → Source:
@@ -11,6 +12,7 @@ name: Steigungen rechnen
 #                   https://tiles.vizsim.de/file/gradients2osm/mapterhorn/
 #                   (Default: https://download.mapterhorn.com/)
 #   B2_BUCKET_NAME  Ziel-Bucket (Default: gradients2osm)
+#   OSM_MAX_TAGE    So alt darf der OSM-Vorrat im Cache sein (Default: 7)
 # Secrets (nur fürs Veröffentlichen): B2_APPLICATION_KEY_ID, B2_APPLICATION_KEY
 
 on:
@@ -41,6 +43,10 @@ on:
         description: 'Glättungs-Varianten zum Vergleich in der Karte, z. B. netz15_ohne_trend,netz15,trend25,valhalla,roh (leer = keine; nur für kleine Regionen)'
         default: ''
         type: string
+      osm_frisch:
+        description: OSM-Daten neu laden, auch wenn der Vorrat jünger als 7 Tage ist (z. B. nach eigenen Korrekturen in OSM)
+        default: false
+        type: boolean
   schedule:
     - cron: '23 2 3 * *' # monatlich am 3. um 02:23 UTC, alle Länder, mit Upload
 
@@ -95,19 +101,22 @@ jobs:
           pipeline/fetch.sh "https://github.com/protomaps/go-pmtiles/releases/download/v${PMTILES_CLI_VERSION}/go-pmtiles_${PMTILES_CLI_VERSION}_Linux_x86_64.tar.gz" pmtiles.tar.gz
           sudo tar xzf pmtiles.tar.gz -C /usr/local/bin pmtiles
 
-      - name: OSM-Extrakt (Geofabrik)
-        run: |
-          mkdir -p input output
-          # Geofabrik legt jede Region in einen eigenen Ordner: …/germany/berlin/berlin-latest.osm.pbf
-          G="${{ matrix.geofabrik }}"
-          pipeline/fetch.sh "https://download.geofabrik.de/${G}/${G##*/}-latest.osm.pbf" input/region.osm.pbf
-          # Straßen plus alle Brücken (Bahn, Wege, Flächen): für die Erkennung von Unterführungen
-          osmium tags-filter input/region.osm.pbf w/highway w/bridge w/man_made=bridge \
-            -o input/highways.osm.pbf --overwrite
-          rm input/region.osm.pbf
+      # Straßen plus alle Brücken (für die Erkennung von Unterführungen). Der
+      # gefilterte Extrakt bleibt im Actions-Cache; neu geladen wird erst, wenn
+      # er älter als OSM_MAX_TAGE ist, mit osm_frisch, oder wenn es keinen gibt.
+      - name: OSM-Extrakt (Vorrat, sonst Geofabrik)
+        id: osm
+        uses: ./.github/actions/osm-extrakt
+        with:
+          region: ${{ matrix.region }}
+          geofabrik: ${{ matrix.geofabrik }}
+          max-tage: ${{ vars.OSM_MAX_TAGE || '7' }}
+          frisch: ${{ inputs.osm_frisch && 'true' || 'false' }}
 
       - name: Höhendaten (Mapterhorn-Ausschnitt)
-        run: pipeline/extract_dem.sh input/highways.osm.pbf "$DEM_ZOOM" input/dem
+        run: |
+          mkdir -p output
+          pipeline/extract_dem.sh input/highways.osm.pbf "$DEM_ZOOM" input/dem
 
       - name: Steigungen berechnen
         run: |

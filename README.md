@@ -244,9 +244,12 @@ In der Viz:
 | Workflow | Zweck |
 | --- | --- |
 | `tests.yml` | Unit- und End-to-end-Tests mit synthetischen Daten (inkl. manby-Build), bei jedem Push/PR. |
-| `gradients.yml` | Pro Region Geofabrik → Mapterhorn-Ausschnitt → Steigungen → GeoParquet; dann zusammenführen, Grenz-Duplikate entfernen, MLT-PMTiles bauen, optional nach B2. Manuell (Regionen, Zoom, Name) oder monatlich für alle Länder. |
+| `gradients.yml` | Pro Region OSM-Extrakt → Mapterhorn-Ausschnitt → Steigungen → GeoParquet; dann zusammenführen, Grenz-Duplikate entfernen, MLT-PMTiles bauen, optional nach B2. Manuell (Regionen, Zoom, Name) oder monatlich für alle Länder. |
 | `benchmark-berlin.yml` | Berlin mit z14/z15 und drei Glättungslängen (optional Sonny-DTM), Vergleich als Job-Summary. Manuell oder per Label `benchmark` am PR. |
+| `osm-cache.yml` | Hält den Berlin-Extrakt im Cache von `main` aktuell (montags, oder von Hand), damit PR-Benchmarks nicht von Geofabrik abhängen. |
 | `mirror-mapterhorn.yml` | Spiegelt einen Mapterhorn-Ausschnitt (Default Deutschland, z13–14) in den B2-Bucket. Erst mit `dry_run` die Größen ansehen. |
+
+**OSM-Vorrat:** Der gefilterte Extrakt je Region (Straßen und alle Brücken) bleibt im Actions-Cache (`.github/actions/osm-extrakt`, `pipeline/osm_extract.sh`). Neu von Geofabrik geladen wird erst, wenn er älter als 7 Tage ist (Variable `OSM_MAX_TAGE`), wenn es keinen gibt, oder mit dem Schalter `osm_frisch` – etwa nach eigenen Korrekturen in OSM. Ist Geofabrik nicht erreichbar, bleibt es beim älteren Vorrat (mit Warnung). Der OSM-Stand steht in der Run-Übersicht. GitHub löscht Caches, die 7 Tage nicht benutzt wurden; der Vorrat einer Region lebt also eine Woche über ihren letzten Lauf hinaus.
 
 Einstellungen unter Settings → Secrets and variables → Actions:
 
@@ -254,6 +257,7 @@ Einstellungen unter Settings → Secrets and variables → Actions:
 - Variable `B2_BUCKET_NAME` (Default `gradients2osm`)
 - Variable `DEM_BASE`, sobald der Mirror steht, z. B. `https://tiles.vizsim.de/file/gradients2osm/mapterhorn/`
 - Variable `SONNY_DTM_URL` (optional, für den Benchmark-Vergleich)
+- Variable `OSM_MAX_TAGE` (optional, Default 7): so alt darf der OSM-Vorrat werden, bevor neu geladen wird
 
 Die Runner für öffentliche Repos haben 4 vCPU, 16 GB RAM und 14 GB SSD bei max. 6 h pro Job. Jede Region läuft in einem eigenen Job und zieht nur ihren DEM-Ausschnitt; Zwischenergebnisse wandern als Artefakte (3 Tage) zum Tiles-Job.
 

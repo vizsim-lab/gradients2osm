@@ -30,13 +30,11 @@ permissions:
 
 env:
   DEM_BASE: ${{ vars.DEM_BASE || 'https://download.mapterhorn.com/' }}
-  # Berlin-Extrakt: Geofabrik, sonst der Spiegel von openstreetmap.fr (gleicher Zuschnitt
-  # nach Landesgrenze); BBBike nur im Notfall, dessen Ausschnitt ist größer
-  OSM_BERLIN_QUELLEN: >-
-    https://download.geofabrik.de/europe/germany/berlin/berlin-latest.osm.pbf
+  # Ersatz, falls Geofabrik nicht erreichbar ist und kein Vorrat da ist:
+  # der Spiegel von openstreetmap.fr (Zuschnitt nach Landesgrenze)
+  OSM_BERLIN_ERSATZ: >-
     https://download.openstreetmap.fr/extracts/europe/germany/berlin-latest.osm.pbf
     https://download.openstreetmap.fr/extracts/europe/germany/berlin.osm.pbf
-  OSM_BERLIN_NOTFALL: https://download.bbbike.org/osm/bbbike/Berlin/Berlin.osm.pbf
   PMTILES_CLI_VERSION: 1.31.2
   # Glättungs-Varianten (network_smoothing.py): alle auf z14, die wichtigsten auch auf z13/z15
   VARIANTEN_ALLE: netz10_ohne_trend,netz15_ohne_trend,netz30_ohne_trend,netz15,netz15_sigma300,netz30,trend25,valhalla,roh
@@ -68,44 +66,24 @@ jobs:
           pipeline/fetch.sh "https://github.com/protomaps/go-pmtiles/releases/download/v${PMTILES_CLI_VERSION}/go-pmtiles_${PMTILES_CLI_VERSION}_Linux_x86_64.tar.gz" pmtiles.tar.gz
           sudo tar xzf pmtiles.tar.gz -C /usr/local/bin pmtiles
 
-      - name: Kalenderwoche für den OSM-Cache
-        id: woche
-        run: echo "kw=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
-
-      # Derselbe OSM-Stand für alle Läufe einer Woche (vergleichbare Zahlen) und ein
-      # Ersatz, falls Geofabrik gerade nicht erreichbar ist
-      - name: OSM Berlin aus dem Cache
-        id: osm-cache
-        uses: actions/cache@v6
+      # Gleicher Vorrat wie „Steigungen rechnen“ (Straßen und Brücken, bis 7 Tage alt);
+      # Caches von main kann auch dieser PR lesen. Ersatz: Spiegel bei openstreetmap.fr
+      - name: OSM Berlin (Vorrat, sonst Geofabrik oder Spiegel)
+        id: osm
+        uses: ./.github/actions/osm-extrakt
         with:
-          path: input/berlin.osm.pbf
-          key: osm-berlin-${{ steps.woche.outputs.kw }}
-          restore-keys: osm-berlin-
+          region: berlin
+          geofabrik: europe/germany/berlin
+          max-tage: ${{ vars.OSM_MAX_TAGE || '7' }}
+          ersatz: ${{ env.OSM_BERLIN_ERSATZ }}
 
-      - name: OSM Berlin (Geofabrik, sonst Spiegel)
+      - name: Quelle für den Bericht
         env:
-          CACHE_HIT: ${{ steps.osm-cache.outputs.cache-hit }}
+          STAND: ${{ steps.osm.outputs.stand }}
+          QUELLE: ${{ steps.osm.outputs.quelle }}
         run: |
-          mkdir -p input output
-          if [ "$CACHE_HIT" = "true" ]; then
-            quelle="Cache dieser Woche"
-          elif url=$(pipeline/fetch_first.sh input/berlin.neu.osm.pbf $OSM_BERLIN_QUELLEN); then
-            mv input/berlin.neu.osm.pbf input/berlin.osm.pbf
-            quelle="$url"
-          elif [ -f input/berlin.osm.pbf ]; then
-            quelle="älterer Stand aus dem Cache"
-            echo "::warning title=OSM::Keine Quelle erreichbar, nehme den letzten Stand aus dem Cache"
-          elif url=$(pipeline/fetch_first.sh input/berlin.osm.pbf "$OSM_BERLIN_NOTFALL"); then
-            quelle="$url (größerer Ausschnitt um Berlin, Zahlen nicht direkt vergleichbar)"
-            echo "::warning title=OSM::Notfall-Quelle BBBike – größerer Ausschnitt um Berlin"
-          else
-            exit 1
-          fi
-          echo "::notice title=OSM::$quelle"
-          echo "<sub>OSM: $quelle</sub>" > output/osm_quelle.md
-          # Straßen plus alle Brücken (Bahn, Wege, Flächen): für die Erkennung von Unterführungen
-          osmium tags-filter input/berlin.osm.pbf w/highway w/bridge w/man_made=bridge \
-            -o input/highways.osm.pbf --overwrite
+          mkdir -p output
+          echo "<sub>OSM: Stand ${STAND} · ${QUELLE}</sub>" > output/osm_quelle.md
 
       - name: Höhendaten z13, z14 und z15 (Mapterhorn)
         run: |

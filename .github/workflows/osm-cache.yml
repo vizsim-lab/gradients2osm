@@ -1,8 +1,9 @@
-name: OSM-Cache Berlin
+name: OSM-Vorrat Berlin
 
-# Legt den Berlin-Extrakt der Woche im Actions-Cache von main ab. Caches von
-# main können alle Pull Requests lesen – der Benchmark hängt dann nicht davon
-# ab, ob Geofabrik gerade erreichbar ist (Caches eines PRs sieht nur dieser PR).
+# Hält den gefilterten Berlin-Extrakt im Actions-Cache von main aktuell (wie
+# „Steigungen rechnen“: neu erst nach 7 Tagen). Caches von main können alle
+# Pull Requests lesen – der Benchmark hängt dann nicht davon ab, ob Geofabrik
+# gerade erreichbar ist.
 
 on:
   schedule:
@@ -13,29 +14,21 @@ permissions:
   contents: read
 
 jobs:
-  cache:
+  vorrat:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
 
-      - name: Kalenderwoche
-        id: woche
-        run: echo "kw=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+      - name: osmium-tool
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq osmium-tool
 
-      - name: Cache dieser Woche
-        id: osm-cache
-        uses: actions/cache@v6
+      - name: OSM Berlin (Vorrat, sonst Geofabrik oder Spiegel)
+        uses: ./.github/actions/osm-extrakt
         with:
-          path: input/berlin.osm.pbf
-          key: osm-berlin-${{ steps.woche.outputs.kw }}
-
-      - name: Laden (Geofabrik, sonst Spiegel)
-        if: steps.osm-cache.outputs.cache-hit != 'true'
-        run: |
-          mkdir -p input
-          url=$(pipeline/fetch_first.sh input/berlin.osm.pbf \
-            https://download.geofabrik.de/europe/germany/berlin/berlin-latest.osm.pbf \
-            https://download.openstreetmap.fr/extracts/europe/germany/berlin-latest.osm.pbf \
-            https://download.openstreetmap.fr/extracts/europe/germany/berlin.osm.pbf)
-          echo "::notice title=OSM::$url"
+          region: berlin
+          geofabrik: europe/germany/berlin
+          max-tage: ${{ vars.OSM_MAX_TAGE || '7' }}
+          ersatz: >-
+            https://download.openstreetmap.fr/extracts/europe/germany/berlin-latest.osm.pbf
+            https://download.openstreetmap.fr/extracts/europe/germany/berlin.osm.pbf
