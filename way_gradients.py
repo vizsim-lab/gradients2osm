@@ -59,6 +59,7 @@ import math
 import multiprocessing
 import time
 import os
+import sys
 from collections import defaultdict, deque
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
@@ -86,7 +87,9 @@ from network_smoothing import (
     WayProfile,
     parse_variant,
     per_way_variant,
+    plan_tiles,
     profile_metrics,
+    solve_network,
     variant_columns,
 )
 from underpasses import DEFAULT_BUFFER_M as DEFAULT_UNDERPASS_BUFFER_M
@@ -1172,6 +1175,18 @@ class Runner:
 STEEP_STRUCTURE_LOG = 0.06
 
 
+def network_tile_chunk(jobs: list) -> list:
+    """Worker: network variants for whole tiles (network_smoothing.solve_network)."""
+    ctx = _CTX
+
+    def sampler(x, y):
+        lx, ly = ctx.to_dem.transform(x, y)
+        return ctx.dem.sample_points(np.asarray(lx), np.asarray(ly))
+
+    return [solve_network(profiles, [parse_variant(n) for n in names], core, sampler)
+            for profiles, core, names in jobs]
+
+
 def compute_variants(
     pending: list[tuple[WayRecord, dict, bool]],
     variants: list,
@@ -1181,6 +1196,10 @@ def compute_variants(
     shared_nodes: set[int],
     min_length_m: float,
     max_structure_grade: float,
+    runner: "Runner | None" = None,
+    tile_m: float = 0.0,
+    overlap_m: float = 500.0,
+    tile_check: bool = False,
 ) -> list[str]:
     """
     Rechnet die Glättungs-Varianten (network_smoothing.py) für alle Ways und
@@ -1188,6 +1207,10 @@ def compute_variants(
     Pass A. Nur mit ihren Knoten, also als Gerade zwischen den Nachbarn, zählen
     wie bei Robust: Brücken, Tunnel, überdeckte Ways, kurze Brückenzufahrten und
     Ways, die mindestens zur Hälfte unter einer Brücke liegen (classify_way).
+
+    Network variants are solved in square tiles of tile_m with overlap_m
+    (0 = the whole network in one piece), on the runner's workers if given.
+    tile_check also solves in one piece and logs the difference.
     Gibt Zeilen fürs Log zurück.
     """
     import time
@@ -1214,64 +1237,105 @@ def compute_variants(
             profiles.append(WayProfile(length=float(cum[-1]), connectors=conns, structure=True,
                                        ends_xy=(float(mx[0]), float(my[0]), float(mx[-1]), float(my[-1]))))
 
-    graph = NetworkGraph()
-    seq_of = [0] * len(profiles)
-    # Erst die Ways mit Messwerten, damit gemeinsame Knoten ihre genaue Lage bekommen
-    for k in [k for k, pr in enumerate(profiles) if not pr.structure] + [k for k, pr in enumerate(profiles) if pr.structure]:
-        graph.add_way(profiles[k])
-        seq_of[k] = len(graph.way_seq) - 1
-    vx, vy = np.asarray(graph.vx), np.asarray(graph.vy)
-    sum_m = np.asarray(graph.sum_m)
-    with np.errstate(invalid="ignore", divide="ignore"):
-        r_vertex = np.where(sum_m > 0, np.asarray(graph.sum_mr) / np.where(sum_m > 0, sum_m, 1.0), np.nan)
-    lines = [f"Varianten: Netzgraph mit {len(vx):,} Punkten und {len(graph.ei):,} Kanten "
-             f"({time.perf_counter() - t0:.1f} s)."]
-
-    grids: dict[float, TrendGrid] = {}
     to_dem = Transformer.from_crs(target_crs, dem.crs, always_xy=True)
 
     def sampler(X, Y):
         lx, ly = to_dem.transform(X, Y)
         return dem.sample_points(np.asarray(lx), np.asarray(ly))
 
-    bbox = (float(vx.min()), float(vy.min()), float(vx.max()), float(vy.max())) if len(vx) else (0, 0, 1, 1)
-    for sigma in sorted({v.sigma for v in variants if v.sigma is not None}):
-        t1 = time.perf_counter()
-        grids[sigma] = TrendGrid.build(bbox, sigma, sampler)
-        lines.append(f"Varianten: Trend σ {sigma:g} m auf {grids[sigma].values.size:,} Rasterpunkten "
-                     f"({time.perf_counter() - t1:.1f} s).")
+    lines: list[str] = []
+    results: dict[str, list[dict | None]] = {}
+    extras: dict[str, str] = {}
+    network = [v for v in variants if v.art in ("netz", "netzk")]
+    others = [v for v in variants if v.art not in ("netz", "netzk")]
 
-    for v in variants:
+    if network:
         t1 = time.perf_counter()
-        results: list[dict | None] = [None] * len(profiles)
-        if v.art in ("netz", "netzk"):
-            if v.art == "netz":
-                trend = grids[v.sigma].at(vx, vy) if v.sigma is not None else None
-                z, info = graph.solve(v.ell, trend)
-            else:
-                z, info = graph.solve_curvature(v.ell)
-            for k, pr in enumerate(profiles):
-                seq_v, seq_s = graph.way_seq[seq_of[k]]
-                results[k] = profile_metrics(seq_s, z[seq_v], pr.length)
-            extra = f", {info['iterations']} CG-Schritte" + ("" if info["converged"] else ", NICHT konvergiert")
-            if "triplets" in info:
-                extra += f", {info['triplets']:,} Tripel"
-
+        if tile_m > 0:
+            tiles = plan_tiles(profiles, tile_m, overlap_m)
+            names = [v.name for v in network]
+            # one tile per chunk: [(profiles, core, variant names)]
+            jobs = ([([profiles[k] for k in members], core, names)] for members, core in tiles)
+            run = runner.imap(network_tile_chunk, jobs) if runner is not None else (
+                [solve_network(job[0][0], network, job[0][1], sampler)] for job in jobs)
+            results = {v.name: [None] * len(profiles) for v in network}
+            iters = {v.name: [] for v in network}
+            not_converged = {v.name: 0 for v in network}
+            sizes = []
+            for (members, core), (res, infos) in zip(tiles, (r[0] for r in run)):
+                core_ids = [k for k, c in zip(members, core) if c]
+                sizes.append(len(members))
+                for name, vals in res.items():
+                    for k, m in zip(core_ids, vals):
+                        results[name][k] = m
+                    iters[name].append(infos[name]["iterations"])
+                    not_converged[name] += not infos[name]["converged"]
+            for v in network:
+                extras[v.name] = (f", {len(tiles)} Kacheln, CG-Schritte bis {max(iters[v.name], default=0)}"
+                                  + (f", {not_converged[v.name]} Kacheln NICHT konvergiert" if not_converged[v.name] else ""))
+            lines.append(f"Varianten: Netz in {len(tiles)} Kacheln zu {tile_m / 1000:g} km mit {overlap_m:g} m "
+                         f"Überlappung, je Kachel {int(np.median(sizes)) if sizes else 0:,} Ways im Median, "
+                         f"höchstens {max(sizes, default=0):,} ({time.perf_counter() - t1:.1f} s für alle Netz-Varianten).")
+            if tile_check:
+                t2 = time.perf_counter()
+                whole, _ = solve_network(profiles, network, None, sampler)
+                for v in network:
+                    a = np.array([m["gradient"] if m else np.nan for m in results[v.name]], dtype=float)
+                    b = np.array([m["gradient"] if m else np.nan for m in whole[v.name]], dtype=float)
+                    both = np.isfinite(a) & np.isfinite(b)
+                    d = np.abs(a[both] - b[both]) * 100.0
+                    lines.append(
+                        f"Kacheln gegen ein Stück, {v.name}: {both.sum():,} Ways, Abweichung max {d.max() if d.size else 0:.3f} pp, "
+                        f"p99 {np.percentile(d, 99) if d.size else 0:.3f} pp, über 0,1 pp: {(d > 0.1).sum():,}; "
+                        f"nur in einem der beiden ohne Wert: {(np.isfinite(a) != np.isfinite(b)).sum():,} "
+                        f"({time.perf_counter() - t2:.1f} s)")
         else:
+            results, infos = solve_network(profiles, network, None, sampler)
+            for v in network:
+                info = infos[v.name]
+                extras[v.name] = f", {info['iterations']} CG-Schritte" + ("" if info["converged"] else ", NICHT konvergiert")
+                if "triplets" in info:
+                    extras[v.name] += f", {info['triplets']:,} Tripel"
+            lines.append(f"Varianten: Netz in einem Stück ({time.perf_counter() - t1:.1f} s für alle Netz-Varianten).")
+
+    if others:
+        # per-way variants: structures take the mean measured height at their end nodes
+        graph = NetworkGraph()
+        seq_of = [0] * len(profiles)
+        for k in [k for k, pr in enumerate(profiles) if not pr.structure] + [k for k, pr in enumerate(profiles) if pr.structure]:
+            graph.add_way(profiles[k])
+            seq_of[k] = len(graph.way_seq) - 1
+        vx, vy = np.asarray(graph.vx), np.asarray(graph.vy)
+        sum_m = np.asarray(graph.sum_m)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            r_vertex = np.where(sum_m > 0, np.asarray(graph.sum_mr) / np.where(sum_m > 0, sum_m, 1.0), np.nan)
+        grids: dict[float, TrendGrid] = {}
+        bbox = (float(vx.min()), float(vy.min()), float(vx.max()), float(vy.max())) if len(vx) else (0, 0, 1, 1)
+        for sigma in sorted({v.sigma for v in others if v.sigma is not None}):
+            t1 = time.perf_counter()
+            grids[sigma] = TrendGrid.build(bbox, sigma, sampler)
+            lines.append(f"Varianten: Trend σ {sigma:g} m auf {grids[sigma].values.size:,} Rasterpunkten "
+                         f"({time.perf_counter() - t1:.1f} s).")
+        for v in others:
             t_vertex = grids[v.sigma].at(vx, vy) if v.art == "trend" else None
+            res: list[dict | None] = [None] * len(profiles)
             for k, pr in enumerate(profiles):
                 if pr.structure:
                     seq_v, _ = graph.way_seq[seq_of[k]]
                     src = t_vertex if v.art == "trend" else r_vertex
-                    results[k] = per_way_variant(v, pr, None, (float(src[seq_v[0]]), float(src[seq_v[-1]])))
+                    res[k] = per_way_variant(v, pr, None, (float(src[seq_v[0]]), float(src[seq_v[-1]])))
                 else:
                     tr = grids[v.sigma].at(pr.x, pr.y) if v.art == "trend" else None
-                    results[k] = per_way_variant(v, pr, tr, None)
-            extra = ""
+                    res[k] = per_way_variant(v, pr, tr, None)
+            results[v.name] = res
+            extras[v.name] = ""
+    lines.insert(0, f"Varianten: {len(profiles):,} Ways vorbereitet ({time.perf_counter() - t0:.1f} s).")
+
+    for v in variants:
         n_ok = 0
         steep: list[tuple[float, int, float]] = []  # Diagnose: Bauwerke über 6 % netto
         for k, (rec, stats, _) in enumerate(pending):
-            m = results[k]
+            m = results[v.name][k]
             if m is not None and (profiles[k].length < min_length_m or not np.isfinite(m["gradient"])):
                 m = None
             if m is not None and rec.decoupled and abs(m["net"]) > STEEP_STRUCTURE_LOG:
@@ -1283,7 +1347,7 @@ def compute_variants(
                 m = None  # too steep for its road class even in this method: no value, as in the main method
             stats.setdefault("variants", {})[v.name] = m
             n_ok += m is not None
-        lines.append(f"Variante {v.name}: {n_ok:,} Ways mit Wert ({time.perf_counter() - t1:.1f} s{extra}).")
+        lines.append(f"Variante {v.name}: {n_ok:,} Ways mit Wert{extras.get(v.name, '')}.")
         if steep:
             steep.sort(reverse=True)
             dropped = sum(net > max_structure_grade for net, _, _ in steep)
@@ -1357,6 +1421,14 @@ def main() -> None:
     parser.add_argument("--varianten", default="",
                         help=("Zusätzliche Glättungs-Varianten zum Vergleich, kommagetrennt: netz15, netz30, "
                               "netz15_ohne_trend, netz15_sigma300, trend25, valhalla, roh (siehe network_smoothing.py)"))
+    parser.add_argument("--network-tile-km", type=float, default=10.0,
+                        help="Network variants: solve in square tiles of this size, in parallel "
+                             "(Default 10; 0 = the whole network in one piece)")
+    parser.add_argument("--network-overlap-m", type=float, default=500.0,
+                        help="Network variants: overlap of the tiles in metres (Default 500; the smoothing "
+                             "reaches some tens of metres)")
+    parser.add_argument("--network-tile-check", action="store_true",
+                        help="Network variants: also solve in one piece and log the difference to the tiles")
     parser.add_argument("--workers", type=int, default=0,
                         help="Prozesse fürs Rechnen (Default 0 = alle verfügbaren Kerne, 1 = ohne Worker)")
     parser.add_argument("--out", required=True, type=Path, help="Ziel-CSV")
@@ -1838,7 +1910,9 @@ def main() -> None:
 
             if variants:
                 for line in compute_variants(pending, variants, to_metric, dem, args.target_crs, shared_nodes,
-                                             args.min_length_m, wh_params.structure_max_grade):
+                                             args.min_length_m, wh_params.structure_max_grade, runner=runner,
+                                             tile_m=args.network_tile_km * 1000.0, overlap_m=args.network_overlap_m,
+                                             tile_check=args.network_tile_check):
                     log.info(line)
                 for rec, stats, is_adjacent in pending:
                     write_row(rec, stats, is_adjacent)
@@ -1861,6 +1935,19 @@ def main() -> None:
     if args.out_fgb is not None:
         write_flatgeobuf(fgb_rows, fgb_coords, args.out_fgb, simplify_m=args.simplify_m)
     dem.close()
+    log_peak_memory()
+
+
+def log_peak_memory() -> None:
+    """Peak resident memory of this process and of the largest worker (Linux/macOS)."""
+    try:
+        import resource
+    except ImportError:  # Windows
+        return
+    scale = 1024 if sys.platform != "darwin" else 1  # ru_maxrss: KiB on Linux, bytes on macOS
+    own = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * scale / 1e9
+    child = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss * scale / 1e9
+    log.info("Speicher: Hauptprozess höchstens %.1f GB, größter Worker %.1f GB.", own, child)
 
 
 if __name__ == "__main__":
