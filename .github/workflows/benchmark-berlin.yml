@@ -89,7 +89,9 @@ jobs:
           else
             exit 1
           fi
-          osmium tags-filter input/berlin.osm.pbf w/highway -o input/highways.osm.pbf --overwrite
+          # Straßen plus alle Brücken (Bahn, Wege, Flächen): für die Erkennung von Unterführungen
+          osmium tags-filter input/berlin.osm.pbf w/highway w/bridge w/man_made=bridge \
+            -o input/highways.osm.pbf --overwrite
 
       - name: Höhendaten z13, z14 und z15 (Mapterhorn)
         run: |
@@ -109,13 +111,16 @@ jobs:
             echo "| $name | $(nproc) | $((SECONDS - start)) |" >> output/zeiten.md
             echo "::notice title=$name::$((SECONDS - start)) s mit $(nproc) Prozessen"
           }
-          variant z14           --dem mapterhorn:input/dem14 --dem-zoom 14 --varianten "$VARIANTEN_ALLE"
+          variant z14           --dem mapterhorn:input/dem14 --dem-zoom 14 --varianten "$VARIANTEN_ALLE" \
+            --rohprofil-bis-m 60
+          variant z14_ohne_unterf --dem mapterhorn:input/dem14 --dem-zoom 14 --unterfuehrungen aus \
+            --rohprofil-bis-m 60
           variant z14_ohne_netz --dem mapterhorn:input/dem14 --dem-zoom 14 \
             --wh-anchor-max-len-m 0 --wh-approach-max-len-m 0 --wh-approach-layer-max-len-m 0
           variant z14_wh40      --dem mapterhorn:input/dem14 --dem-zoom 14 --wh-cutoff-m 40
           variant z13           --dem mapterhorn:input/dem13 --dem-zoom 13 --varianten "$VARIANTEN_ZOOM"
           variant z15           --dem mapterhorn:input/dem15 --dem-zoom 15 --varianten "$VARIANTEN_ZOOM"
-          echo "::notice title=Varianten::5 Läufe über $(($(wc -l < output/z14.csv) - 1)) Ways in ${SECONDS} s"
+          echo "::notice title=Varianten::6 Läufe über $(($(wc -l < output/z14.csv) - 1)) Ways in ${SECONDS} s"
 
       - name: Synthetisches Testgebiet (bekannte Wahrheit)
         # Ein Fehler hier soll den Berlin-Bericht nicht verhindern
@@ -155,7 +160,7 @@ jobs:
         run: |
           # Rangliste: ein Eintrag je Verfahren und Zoomstufe
           ARGS=(--run "z14:wh=output/z14.parquet" --run "z14:wh_ohne_netz=output/z14_ohne_netz.parquet"
-                --run "z14:wh40=output/z14_wh40.parquet")
+                --run "z14:wh40=output/z14_wh40.parquet" --run "z14:wh_ohne_unterf=output/z14_ohne_unterf.parquet")
           for v in ${VARIANTEN_ALLE//,/ }; do ARGS+=(--run "z14:$v=output/z14.parquet#$v"); done
           ARGS+=(--run "z14:sg=output/z14.parquet#sg")
           for z in 13 15; do
@@ -169,7 +174,14 @@ jobs:
             if [ -f "output/$name.parquet" ]; then RUNS+=(--run "$name=output/$name.parquet"); fi
           done
           uv run python compare_variants.py "${RUNS[@]}" --markdown output/vergleich.md
+          # Vorher: die Liste ohne Unterführungs-Erkennung, mit Rohprofil und Brückenart aus z14
+          uv run python find_outliers.py --run z14=output/z14.parquet \
+            --run "netz15_ohne_trend=output/z14.parquet#netz15_ohne_trend" \
+            --run z14_ohne_unterf=output/z14_ohne_unterf.parquet --info-run z14 \
+            --titel "Vorher: steilste kurze Ways ohne Unterführungs-Erkennung (< 60 m, ≥ 6 %)" \
+            --markdown output/ausreisser_unterf.md
           uv run python find_outliers.py --run z14_ohne_netz=output/z14_ohne_netz.parquet \
+            --run z14_ohne_unterf=output/z14_ohne_unterf.parquet \
             --run "netz15=output/z14.parquet#netz15" --run "netz15_ohne_trend=output/z14.parquet#netz15_ohne_trend" \
             --run "netz30_ohne_trend=output/z14.parquet#netz30_ohne_trend" \
             --run z14=output/z14.parquet --markdown output/ausreisser.md
@@ -179,6 +191,8 @@ jobs:
             if [ -f output/synthetisch.md ]; then cat output/synthetisch.md; else echo "_Synthetisches Testgebiet fehlgeschlagen, siehe Log._"; fi
             echo
             cat output/ausreisser.md
+            echo
+            cat output/ausreisser_unterf.md
             echo
             echo "<details><summary>Einzelheiten zur Hauptvariante (Abdeckung, Rauschboden, Stabilität, incline)</summary>"
             echo

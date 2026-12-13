@@ -13,6 +13,11 @@ Eine Kleinstadt von 2,4 × 2,4 km mit dem, was in echten Daten Ärger macht:
   Dämme (1,5 m), auf die querende Straßen mit kurzen echten Rampen hinauffahren,
 - Gräben 4,5 m neben einem Teil der Straßen,
 - eine Geländestufe mit echten 6-%-Rampen,
+- ein Bahndamm (4 m), unter dessen Brücken die Nord-Süd-Straßen hindurchführen,
+  jede zweite in einer echten Senke (1,5 m tiefer, Rampen um 5 %); im
+  Höhenmodell liegt unter jedem Brückendeck ein Buckel, weil das DGM dort
+  zwischen den Dammschultern interpoliert. OSM teilt die Straßen oft genau
+  an der Brücke, so entstehen kurze Ways unter dem Deck,
 - Fehler im Höhenmodell: kleine Buckel und Mulden (σ 0,4 m, wenige Meter
   groß), wie sie Vegetation oder Objekte im DGM hinterlassen,
 - kurze Ways, weil OSM Straßen an Attributwechseln teilt,
@@ -83,6 +88,11 @@ LOW_DAMS = ((1450.0, 900.0, 1500.0), (2250.0, 900.0, 1500.0))
 LOW_DAM_H = 1.5
 # Gräben neben jeder dritten Ost-West-Straße
 DITCH_OFFSET, DITCH_DEPTH = 4.5, 1.2
+# Bahndamm zwischen zwei Ost-West-Straßen; Durchlässe für die Nord-Süd-Straßen
+RAIL_Y, RAIL_H, RAIL_CROWN, RAIL_TOE = 1700.0, 4.0, 5.0, 12.0
+RAIL_GAP = 6.0  # halbe Breite des Durchlasses zwischen den Widerlagern
+RAIL_BRIDGE_HALF = 8.0  # halbe Länge der Bahnbrücke über der Straße
+RAIL_DIP = 1.5  # tiefergelegte Durchfahrt, jede zweite Straße
 
 
 def trough_depth(x):
@@ -124,6 +134,45 @@ def ditches(x, y):
     return h
 
 
+def _line_distance(x):
+    """Abstand zur nächsten Nord-Süd-Linie und deren Nummer."""
+    x = np.asarray(x, dtype=float)
+    k = np.rint((x - LINES[0]) / GRID)
+    return np.abs(x - (LINES[0] + k * GRID)), k
+
+
+def rail_gap(x):
+    """1 in den Durchlässen unter den Bahnbrücken (senkrechte Widerlager), sonst 0."""
+    d, _ = _line_distance(x)
+    return 1.0 - smoothstep(RAIL_GAP - 0.5, RAIL_GAP + 0.5, d)
+
+
+def rail_dip_depth(x):
+    """Wie tief die Durchfahrt liegt: jede zweite Straße 1,5 m, sonst ebenerdig."""
+    _, k = _line_distance(x)
+    return RAIL_DIP * (np.mod(k, 2) == 0)
+
+
+def railway(x, y):
+    """Bahndamm samt Durchlässen und Senken (echtes Gelände)."""
+    d = np.abs(np.asarray(y, dtype=float) - RAIL_Y)
+    body = RAIL_H * (1.0 - smoothstep(RAIL_CROWN, RAIL_TOE, d))
+    gap = rail_gap(x)
+    dip = rail_dip_depth(x) * (1.0 - smoothstep(6.0, 36.0, d))
+    return body * (1.0 - gap) - dip * gap
+
+
+def rail_hump(x, y):
+    """
+    Fehler im Höhenmodell unter dem Brückendeck: keine Bodenpunkte, das DGM
+    interpoliert zwischen Dammschultern und Straße – es bleibt ein Buckel von
+    halber Durchfahrtshöhe.
+    """
+    d = np.abs(np.asarray(y, dtype=float) - RAIL_Y)
+    deck = 1.0 - smoothstep(3.0, 8.0, d)
+    return 0.5 * (RAIL_H + rail_dip_depth(x)) * deck * rail_gap(x)
+
+
 _ARTIFACTS: dict = {}
 
 
@@ -151,7 +200,7 @@ def artifacts(x, y):
 
 def dem_surface(x, y):
     """Was das Höhenmodell sieht: Gelände plus Fehler."""
-    return terrain(x, y) + artifacts(x, y)
+    return terrain(x, y) + artifacts(x, y) + rail_hump(x, y)
 
 
 def terrain(x, y):
@@ -167,7 +216,7 @@ def terrain(x, y):
     h = h - np.where(in_trough, trough_depth(x), 0.0)
     h = h + dam_height(x) * (1.0 - smoothstep(4.0, 9.0, np.abs(y - DAM_Y)))
     h = h + 6.0 * smoothstep(1900.0, 2000.0, y) * (1.0 - smoothstep(600.0, 700.0, x))
-    h = h + low_dam(x, y) + ditches(x, y)
+    h = h + low_dam(x, y) + ditches(x, y) + railway(x, y)
     return h
 
 
@@ -288,6 +337,8 @@ class OsmWay:
     ts: list[float]  # wahre Lage der Knoten entlang der Straße
     bridge: bool
     tags: dict
+    underpass: bool = False  # führt unter der Bahnbrücke hindurch
+    near_rail: bool = False  # liegt bis 30 m vor oder hinter einer Bahnbrücke
 
 
 def build_ways(streets: list[Street], rng: np.random.Generator) -> list[OsmWay]:
@@ -298,11 +349,16 @@ def build_ways(streets: list[Street], rng: np.random.Generator) -> list[OsmWay]:
     """
     ways: list[OsmWay] = []
     wid = [3_000_000]
+    rail_rng = np.random.default_rng(1700)  # eigener Zufall: der Rest der Stadt bleibt wie zuvor
     for st in streets:
         crossing_ts = [t for t in LINES if st.t0 <= t <= st.t1 and t not in st.skip_junctions]
         # Brückenenden in OSM bis 3 m daneben
         bridge_ts = [(b0 + rng.uniform(-3, 3), b1 + rng.uniform(-3, 3)) for b0, b1 in st.bridges]
         cuts = set(crossing_ts) | {v for b in bridge_ts for v in b}
+        under_rail = st.axis == "ns" and st.t0 < RAIL_Y < st.t1
+        if under_rail and rail_rng.random() < 0.6:
+            # OSM teilt die Straße an der Bahnbrücke (maxheight & Co.): kurzer Way unter dem Deck
+            cuts |= {RAIL_Y - rail_rng.uniform(8, 16), RAIL_Y + rail_rng.uniform(8, 16)}
         # zusätzliche Trennstellen: Attributwechsel, manchmal kurz hintereinander
         for a, b in zip(LINES[:-1], LINES[1:]):
             if not (st.t0 <= a and b <= st.t1):
@@ -338,9 +394,37 @@ def build_ways(streets: list[Street], rng: np.random.Generator) -> list[OsmWay]:
                     tags.update(bridge="yes", layer="1")
                 if st.axis == "ew" and st.fixed == TROUGH_Y and 950 < mid < 1450:
                     tags["layer"] = "-1"
+                lo, hi = min(current[0], current[-1]), max(current[0], current[-1])
+                underpass = under_rail and lo < RAIL_Y + RAIL_GAP and hi > RAIL_Y - RAIL_GAP
+                near_rail = under_rail and lo < RAIL_Y + 30.0 and hi > RAIL_Y - 30.0
+                if underpass and hi - lo < 40:
+                    tags["maxheight"] = "3.8"
                 wid[0] += 1
-                ways.append(OsmWay(wid[0], st, list(current), is_bridge, tags))
+                ways.append(OsmWay(wid[0], st, list(current), is_bridge, tags, underpass, near_rail))
                 current = [v]
+    return ways
+
+
+def build_railway(rng: np.random.Generator) -> list[tuple[int, list[tuple[float, float]], dict]]:
+    """
+    Die Bahn auf dem Damm als OSM-Ways: Brücken über jeder Nord-Süd-Straße
+    (Enden bis 2 m daneben), dazwischen Dammstücke. Kein gemeinsamer Knoten
+    mit den Straßen – genau daran erkennt die Pipeline die Unterführung.
+    """
+    ways = []
+    wid = 4_000_000
+    x_prev = 0.0
+    for cx in LINES:
+        b0 = cx - RAIL_BRIDGE_HALF + rng.uniform(-2, 2)
+        b1 = cx + RAIL_BRIDGE_HALF + rng.uniform(-2, 2)
+        xs = list(np.arange(x_prev, b0, 20.0)) + [b0]
+        wid += 1
+        ways.append((wid, [(float(v), RAIL_Y) for v in xs], {"railway": "rail"}))
+        wid += 1
+        ways.append((wid, [(b0, RAIL_Y), (b1, RAIL_Y)], {"railway": "rail", "bridge": "yes", "layer": "1"}))
+        x_prev = b1
+    wid += 1
+    ways.append((wid, [(float(v), RAIL_Y) for v in list(np.arange(x_prev, SIZE, 20.0)) + [SIZE]], {"railway": "rail"}))
     return ways
 
 
@@ -357,7 +441,8 @@ def displacement(x, y, rng_params):
     return dx, dy
 
 
-def write_pbf(ways: list[OsmWay], path: Path, rng: np.random.Generator) -> None:
+def write_pbf(ways: list[OsmWay], path: Path, rng: np.random.Generator,
+              extra: list[tuple[int, list[tuple[float, float]], dict]] = ()) -> None:
     import osmium
     from osmium.osm import mutable
 
@@ -385,6 +470,20 @@ def write_pbf(ways: list[OsmWay], path: Path, rng: np.random.Generator) -> None:
                 nodes.append((node_id[key], float(lon), float(lat)))
             refs.append(node_id[key])
         way_refs.append(refs)
+    # weitere Ways (Bahn): eigene Knoten, gleicher Lagefehler
+    extra_refs = []
+    extra_ids: dict[tuple[float, float], int] = {}
+    for _, pts, _ in extra:
+        refs = []
+        for x, y in pts:
+            key = (round(x, 2), round(y, 2))
+            if key not in extra_ids:
+                extra_ids[key] = 900_000 + len(extra_ids)
+                dx, dy = displacement(np.array([x]), np.array([y]), params)
+                lon, lat = to_lonlat(x + dx[0] + rng.normal(0, 0.3), y + dy[0] + rng.normal(0, 0.3))
+                nodes.append((extra_ids[key], float(lon), float(lat)))
+            refs.append(extra_ids[key])
+        extra_refs.append(refs)
     if path.exists():
         path.unlink()
     with osmium.SimpleWriter(str(path)) as wr:
@@ -392,6 +491,8 @@ def write_pbf(ways: list[OsmWay], path: Path, rng: np.random.Generator) -> None:
             wr.add_node(mutable.Node(id=i, location=(lo, la), version=1))
         for w, refs in zip(ways, way_refs):
             wr.add_way(mutable.Way(id=w.wid, nodes=refs, tags=w.tags, version=1))
+        for (wid, _, tags), refs in zip(extra, extra_refs):
+            wr.add_way(mutable.Way(id=wid, nodes=refs, tags=tags, version=1))
 
 
 def truth_table(ways: list[OsmWay]) -> pd.DataFrame:
@@ -408,6 +509,8 @@ def truth_table(ways: list[OsmWay]) -> pd.DataFrame:
             "true_gradient_pct": float(np.sum(np.abs(np.diff(h)))) / length * 100.0 if length > 0 else np.nan,
             "true_net_pct": float(h[-1] - h[0]) / length * 100.0 if length > 0 else np.nan,
             "is_bridge_true": w.bridge,
+            "is_underpass_true": w.underpass,
+            "near_rail_true": w.near_rail,
         })
     return pd.DataFrame(rows).set_index("osm_id")
 
@@ -442,6 +545,7 @@ def candidates(variant_names: list[str]) -> list[Candidate]:
         Candidate("Robust heute (Whittaker 80 m + Netzkontext)", "haupt", "gradient_wh_pct", "grade_wh_net_pct"),
         Candidate("Whittaker 80 m ohne Netzkontext", "ohne_netz", "gradient_wh_pct", "grade_wh_net_pct"),
         Candidate("Whittaker 40 m + Netzkontext", "wh40", "gradient_wh_pct", "grade_wh_net_pct"),
+        Candidate("Robust heute ohne Unterführungs-Erkennung", "ohne_unterf", "gradient_wh_pct", "grade_wh_net_pct"),
     ]
     for name in variant_names:
         v = parse_variant(name)
@@ -470,6 +574,7 @@ def evaluate(runs: dict[str, pd.DataFrame], truth: pd.DataFrame, cands: list[Can
         flat = has & (tru < 1.0) & ~j["is_bridge_true"]
         steep = has & (tru >= 4.0) & ~j["is_bridge_true"]
         br = has & j["is_bridge_true"]
+        up = has & j["near_rail_true"]
 
         def q(series, p):
             return series.quantile(p) if len(series) else np.nan
@@ -485,6 +590,7 @@ def evaluate(runs: dict[str, pd.DataFrame], truth: pd.DataFrame, cands: list[Can
             "steil erhalten": (est[steep & ~short] / tru[steep & ~short]).median() * 100.0 if (steep & ~short).any() else np.nan,
             "steil kurz erhalten": (est[steep & short] / tru[steep & short]).median() * 100.0 if (steep & short).any() else np.nan,
             "Brücken Median": (est[br] - tru[br]).abs().median() if br.any() else np.nan,
+            "an Bahnbrücken p95": q((est[up] - tru[up]).abs(), 0.95),
         }
         if c.net_col:
             net = j[c.net_col]
@@ -508,6 +614,7 @@ COLUMNS = [
     ("steil erhalten", "{:.0f} %"),
     ("steil kurz erhalten", "{:.0f} %"),
     ("Brücken Median", "{:.2f}"),
+    ("an Bahnbrücken p95", "{:.2f}"),
     ("Netto Median", "{:.2f}"),
     ("Netto p95", "{:.2f}"),
     ("Abdeckung", "{:.0f} %"),
@@ -524,6 +631,8 @@ def to_markdown(results: dict[int, pd.DataFrame], truth: pd.DataFrame, uncert_ch
     ref = truth[truth["true_length_m"] >= 15]
     out = ["## Synthetisches Testgebiet (bekannte Wahrheit)\n",
            f"{len(ref):,} Ways ab 15 m, davon {int(ref['is_bridge_true'].sum())} Brücken, "
+           f"{int(ref['is_underpass_true'].sum())} unter der Bahn hindurch "
+           f"({int(ref['near_rail_true'].sum())} bis 30 m davor oder dahinter), "
            f"{int((ref['true_length_m'] < 40).sum())} kürzer als 40 m, {int((ref['true_gradient_pct'] < 1).sum())} "
            f"wirklich flach (< 1 %) und {int((ref['true_gradient_pct'] >= 4).sum())} wirklich steil (≥ 4 %).\n",
            "Werte in Prozentpunkten (pp) bzw. Prozent:\n",
@@ -531,6 +640,7 @@ def to_markdown(results: dict[int, pd.DataFrame], truth: pd.DataFrame, uncert_ch
            "- **flach p95:** 95-%-Wert der *geschätzten* Steigung auf wirklich flachen Ways (ab 40 m bzw. kurz), also Scheinsteigung. Kleiner ist besser.",
            "- **Scheinsteil:** wahr ≤ 3 %, geschätzt ≥ 6 %.",
            "- **steil erhalten:** Schätzung / Wahrheit auf wirklich steilen Ways (Median). 100 % ist ideal, darunter wird abgeflacht.",
+           "- **an Bahnbrücken p95:** Fehler auf Ways bis 30 m vor oder hinter den Bahnbrücken (Buckel im Höhenmodell unter dem Deck, teils echte Senken).",
            "- **Netto:** Fehler der Steigung mit Vorzeichen von Ende zu Ende, wie MATSims `gradient`.\n"]
     for zoom, df in results.items():
         out.append(f"### Zoom {zoom}\n")
@@ -565,7 +675,7 @@ def main() -> None:
     streets = build_streets()
     ways = build_ways(streets, rng)
     pbf = out / "stadt.osm.pbf"
-    write_pbf(ways, pbf, rng)
+    write_pbf(ways, pbf, rng, extra=build_railway(np.random.default_rng(args.seed + 1)))
     truth = truth_table(ways)
     names = [v for v in args.varianten.split(",") if v.strip()]
     cands = candidates(names)
@@ -578,6 +688,7 @@ def main() -> None:
                                       ["--wh-anchor-max-len-m", "0", "--wh-approach-max-len-m", "0",
                                        "--wh-approach-layer-max-len-m", "0"], args.workers),
             "wh40": run_pipeline(pbf, dem, z, out / f"z{z}_wh40", ["--wh-cutoff-m", "40"], args.workers),
+            "ohne_unterf": run_pipeline(pbf, dem, z, out / f"z{z}_ohne_unterf", ["--unterfuehrungen", "aus"], args.workers),
         }
         results[z] = evaluate(runs, truth, cands)
         h = runs["haupt"].join(truth, how="inner")

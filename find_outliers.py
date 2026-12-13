@@ -8,7 +8,14 @@ Ausreißer-Bericht für kurze Ways mit auffällig hoher Steigung.
 
 Der letzte Run ist die Referenz für die Liste der Kandidaten; alle Runs
 erscheinen als Spalten, damit man vorher/nachher vergleichen kann.
-Kategorien: Brückennähe, Verankerung, service-Unterart, layer/level/covered.
+Kategorien: Brückennähe, unter einer Brücke (Unterführung), Verankerung,
+service-Unterart, layer/level/covered, Unsicherheit.
+
+Rohprofil (wenn way_gradients.py mit --rohprofil-bis-m lief): die Höhen aus
+dem DGM alle ~5 m als Mini-Diagramm, in [ ] was nicht verwendet wurde (unter
+einer Brücke oder am Brückenanschluss). Ein Buckel unter einer Brücke ist
+fast immer ein Fehler im DGM – Straßen steigen unter Brücken nicht an; eine
+Senke kann echt sein (tiefergelegte Durchfahrt).
 """
 
 from __future__ import annotations
@@ -74,6 +81,50 @@ def load(spec) -> pd.DataFrame:
     return apply_variant(df, variant) if variant else df
 
 
+SPARK = "▁▂▃▄▅▆▇█"
+UNDER_LABEL = {"Bahn": "Bahnbrücke", "Straße": "Straßenbrücke", "Weg": "Fuß-/Radwegbrücke", "sonstige": "Brücke"}
+
+
+def sparkline(profile: str | None) -> str:
+    """'45.8 [47.3] 45.2' → Mini-Diagramm mit [ ] um nicht verwendete Stücke, dazu die Spanne."""
+    if not isinstance(profile, str) or not profile.strip():
+        return "–"
+    vals: list[tuple[float, bool]] = []
+    for tok in profile.split():
+        masked = tok.startswith("[")
+        try:
+            vals.append((float(tok.strip("[]")), masked))
+        except ValueError:
+            vals.append((float("nan"), masked))
+    finite = [v for v, _ in vals if v == v]
+    if not finite:
+        return "–"
+    lo, hi = min(finite), max(finite)
+    span = hi - lo
+    out, inside = [], False
+    for v, masked in vals:
+        if masked and not inside:
+            out.append("[")
+        if not masked and inside:
+            out.append("]")
+        inside = masked
+        if v != v:
+            out.append("·")
+        else:
+            out.append(SPARK[min(len(SPARK) - 1, int((v - lo) / span * len(SPARK))) if span > 0 else 0])
+    if inside:
+        out.append("]")
+    return f"`{''.join(out)}` {lo:.1f}–{hi:.1f}"
+
+
+def underpass_note(kind, metres) -> str | None:
+    if isinstance(kind, str) and kind:
+        return f"unter {UNDER_LABEL.get(kind, 'Brücke')}"
+    if metres is not None and pd.notna(metres):
+        return "an Brücke (maskiert)"
+    return None
+
+
 def tag(df: pd.DataFrame, key: str) -> pd.Series:
     if key in df.columns:
         return df[key]
@@ -83,15 +134,21 @@ def tag(df: pd.DataFrame, key: str) -> pd.Series:
 
 
 def build_report(runs: dict[str, pd.DataFrame], metric: str, max_len: float, min_grade: float, top: int,
-                 include_all: bool = False) -> str:
+                 include_all: bool = False, info_run: str | None = None, title: str | None = None) -> str:
+    """
+    info_run: aus diesem Run kommen Unterführung und Rohprofil (Default: die
+    Referenz) – so lässt sich die Liste eines Laufs ohne Erkennung mit den
+    Angaben des Laufs mit Erkennung zeigen.
+    """
     if not include_all:
         runs = {k: v[~v["highway"].isin(NOT_IN_TILES)] for k, v in runs.items()}
     names = list(runs)
     ref_name = names[-1]
     ref = runs[ref_name]
+    info = runs[info_run] if info_run else ref
     scope = "alle Ways" if include_all else "nur Klassen, die in den Kacheln landen (ohne service, footway …)"
-    out = [f"## Kurze Ways mit hoher Steigung (< {max_len:.0f} m, `{metric}` ≥ {min_grade:g} %)\n",
-           f"Umfang: {scope}.\n"]
+    heading = title or f"Kurze Ways mit hoher Steigung (< {max_len:.0f} m, `{metric}` ≥ {min_grade:g} %)"
+    out = [f"## {heading}\n", f"Umfang: {scope}.\n"]
 
     out.append("| Run | kurze Ways | davon steil | Anteil |")
     out.append("|---|---|---|---|")
@@ -108,12 +165,22 @@ def build_report(runs: dict[str, pd.DataFrame], metric: str, max_len: float, min
         out.append(f"Keine Kandidaten im Run `{ref_name}`.\n")
         return "\n".join(out)
 
+    def info_col(col: str) -> pd.Series:
+        if col not in info.columns:
+            return pd.Series(None, index=steep.index, dtype=object)
+        return info[col].reindex(steep.index)
+
+    under_kind = info_col("underpass_kind")
+    under_m = info_col("underpass_m")
     service = tag(steep, "service")
     layer = tag(steep, "layer")
     level = tag(steep, "level")
     covered = tag(steep, "covered")
     cats = {
         "nahe Brücke/Tunnel": steep["is_bridge_adjacent"].astype(bool),
+        "unter einer Brücke (Unterführung)": under_kind.notna() & under_kind.astype(str).ne(""),
+        "davon unter einer Bahnbrücke": under_kind.eq("Bahn"),
+        "neben einer Brücke (maskiert)": under_kind.isna() & under_m.notna(),
         "verankert": steep.get("is_anchored", pd.Series(False, index=steep.index)).astype(bool),
         "highway=service": steep["highway"].eq("service"),
         "mit layer/level/covered": layer.notna() | level.notna() | covered.notna(),
@@ -132,11 +199,20 @@ def build_report(runs: dict[str, pd.DataFrame], metric: str, max_len: float, min
     out.append("")
 
     steep = steep.sort_values(metric, ascending=False).head(top)
+    with_profile = "rohprofil" in info.columns and info["rohprofil"].reindex(steep.index).notna().any()
     out.append(f"Die {len(steep)} steilsten Kandidaten (Werte in %, Länge in m):\n")
-    out.append("| Way | highway | Länge | " + " | ".join(names) + " | ± % | Rauschen m | Hinweise |")
-    out.append("|---|---|---|" + "---|" * len(names) + "---|---|---|")
+    head = "| Way | highway | Länge | " + " | ".join(names) + " | ± % | Rauschen m | "
+    rule = "|---|---|---|" + "---|" * len(names) + "---|---|"
+    if with_profile:
+        head += "Rohprofil (DGM, m) | "
+        rule += "---|"
+    out.append(head + "Hinweise |")
+    out.append(rule + "---|")
     for osm_id, row in steep.iterrows():
         notes = []
+        note = underpass_note(under_kind.get(osm_id), under_m.get(osm_id))
+        if note:
+            notes.append(note)
         if bool(row.get("is_bridge_adjacent", False)):
             notes.append("Brücke nah")
         if bool(row.get("is_anchored", False)):
@@ -154,11 +230,15 @@ def build_report(runs: dict[str, pd.DataFrame], metric: str, max_len: float, min
         noise_str = f"{noise:.2f}" if noise is not None and pd.notna(noise) else "–"
         unc = row.get("grade_uncert_pct")
         unc_str = f"{unc:.1f}" if unc is not None and pd.notna(unc) else "–"
+        profile = f" {sparkline(info['rohprofil'].get(osm_id))} |" if with_profile else ""
         out.append(
             f"| [{osm_id}]({LINK.format(osm_id)}) | {hw} | {row['length_m']:.0f} | "
-            + " | ".join(vals) + f" | {unc_str} | {noise_str} | " + ", ".join(notes) + " |"
+            + " | ".join(vals) + f" | {unc_str} | {noise_str} |{profile} " + ", ".join(notes) + " |"
         )
     out.append("")
+    if with_profile:
+        out.append("Rohprofil: Höhen aus dem DGM alle ~5 m, in `[ ]` nicht verwendet (unter einer Brücke oder am "
+                   "Brückenanschluss). Ein Buckel unter einer Brücke ist ein Fehler im DGM, eine Senke kann echt sein.\n")
     return "\n".join(out)
 
 
@@ -171,6 +251,9 @@ def main() -> None:
     p.add_argument("--min-grade", type=float, default=6.0, help="ab dieser Steigung in %% auffällig (Default 6)")
     p.add_argument("--top", type=int, default=15)
     p.add_argument("--alle", action="store_true", help="auch Klassen, die nicht in die Kacheln kommen (service …)")
+    p.add_argument("--info-run", default=None, metavar="NAME",
+                   help="Unterführung und Rohprofil aus diesem Run (Default: der letzte)")
+    p.add_argument("--titel", default=None, help="eigene Überschrift des Abschnitts")
     p.add_argument("--markdown", type=Path, default=None)
     args = p.parse_args()
 
@@ -180,7 +263,10 @@ def main() -> None:
         if not path:
             raise SystemExit(f"--run erwartet NAME=PFAD, bekam {spec!r}")
         runs[name] = load(path)
-    report = build_report(runs, args.metric, args.max_len, args.min_grade, args.top, include_all=args.alle)
+    if args.info_run and args.info_run not in runs:
+        raise SystemExit(f"--info-run {args.info_run!r} ist keiner der Runs ({', '.join(runs)})")
+    report = build_report(runs, args.metric, args.max_len, args.min_grade, args.top, include_all=args.alle,
+                          info_run=args.info_run, title=args.titel)
     print(report)
     if args.markdown:
         args.markdown.parent.mkdir(parents=True, exist_ok=True)

@@ -241,6 +241,7 @@ CANDIDATE_LABELS = {
     "wh": "Robust heute (Whittaker 80 m + Netzkontext)",
     "wh_ohne_netz": "Whittaker 80 m ohne Netzkontext",
     "wh40": "Whittaker 40 m + Netzkontext",
+    "wh_ohne_unterf": "Robust heute ohne Unterführungs-Erkennung",
     "sg": "Savitzky-Golay (alt, „Geglättet“)",
 }
 
