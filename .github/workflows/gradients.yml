@@ -174,12 +174,27 @@ jobs:
             --diagnose parts/*_diagnose.json --out "output/${TILESET}.analyse.json" --markdown output/pruefung.md
           cat output/pruefung.md >> "$GITHUB_STEP_SUMMARY"
 
+      # Für die Karte (pages.yml): Beschriftung des Datensatzes
+      - name: Beschreibung der Kacheln
+        env:
+          REGIONS: ${{ inputs.regions }}
+        run: |
+          python3 - <<'EOF' > "output/${TILESET}.meta.json"
+          import json, os
+          regions = [r.strip() for r in (os.environ.get("REGIONS") or "").split(",") if r.strip()]
+          label = ", ".join(r.replace("-", " ").title() for r in regions) or os.environ["TILESET"]
+          print(json.dumps({"label": label, "regionen": regions, "varianten": os.environ.get("VARIANTEN", ""),
+                            "dem_zoom": os.environ.get("DEM_ZOOM", "")}, ensure_ascii=False))
+          EOF
+          cat "output/${TILESET}.meta.json"
+
       - uses: actions/upload-artifact@v7
         with:
           name: tiles-${{ env.TILESET }}
           path: |
             output/${{ env.TILESET }}.mlt.pmtiles
             output/${{ env.TILESET }}.analyse.json
+            output/${{ env.TILESET }}.meta.json
           retention-days: 7
           compression-level: 0
 
@@ -200,50 +215,16 @@ jobs:
           b2 file upload --no-progress "$B2_BUCKET_NAME" "output/${TILESET}.analyse.json" "${TILESET}.analyse.json"
           echo "Veröffentlicht: \`${TILESET}.mlt.pmtiles\` in \`${B2_BUCKET_NAME}\`" >> "$GITHUB_STEP_SUMMARY"
 
+  # Karte auf GitHub Pages: dieselbe Seite wie nach den Benchmarks (pages.yml),
+  # mit diesem Lauf als Hauptdatensatz und den jüngsten Benchmark-Städten dazu
   pages:
     needs: tiles
     if: ${{ inputs.pages }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
     permissions:
       contents: read
+      actions: read
       pages: write
       id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/download-artifact@v8
-        with:
-          name: tiles-${{ env.TILESET }}
-          path: viz/data
-
-      - name: Regionen-Manifest für die Viz
-        env:
-          REGIONS: ${{ inputs.regions }}
-        run: |
-          f="viz/data/${TILESET}.mlt.pmtiles"
-          size=$(stat -c %s "$f")
-          if [ "$size" -gt 900000000 ]; then
-            echo "::error title=Pages::$(numfmt --to=iec "$size") sind zu groß für GitHub Pages – bitte mit publish über B2 veröffentlichen"
-            exit 1
-          fi
-          python3 -c 'import json, os; t = os.environ["TILESET"]; print(json.dumps([{"id": t, "label": os.environ.get("REGIONS") or t, "file": t + ".mlt.pmtiles", "attribution": "mapterhorn"}]))' > viz/data/regions.json
-          cat viz/data/regions.json
-
-      - uses: actions/configure-pages@v6
-
-      - uses: actions/upload-pages-artifact@v5
-        with:
-          path: viz
-
-      - id: deployment
-        uses: actions/deploy-pages@v5
-
-      - name: Link in die Zusammenfassung
-        env:
-          PAGE_URL: ${{ steps.deployment.outputs.page_url }}
-        run: |
-          echo "Viz: $PAGE_URL" >> "$GITHUB_STEP_SUMMARY"
+    uses: ./.github/workflows/pages.yml
+    with:
+      hauptlauf: ${{ github.run_id }}

@@ -79,7 +79,42 @@ function resolveAttribution(value) {
   return value;
 }
 
-const GRADIENT_REGIONS = regionsFromQuery() ?? (await regionsFromManifest()) ?? DEFAULT_GRADIENT_REGIONS;
+// ./data/datasets.json (vom Workflow „Karte veröffentlichen“): alle Datensätze
+// der Seite, der Hauptlauf zuerst, dazu die Benchmark-Städte mit Varianten.
+// ?datensatz=<id> wählt einen davon; die Auswahl steht im Kartenmenü.
+async function loadDatasets() {
+  try {
+    const response = await fetch('./data/datasets.json', { cache: 'no-cache' });
+    if (!response.ok) return [];
+    const entries = await response.json();
+    return Array.isArray(entries) ? entries.filter((e) => e && e.id && e.file) : [];
+  } catch {
+    return [];
+  }
+}
+
+export const DATASETS = await loadDatasets();
+const REQUESTED_DATASET = new URLSearchParams(window.location.search).get('datensatz');
+
+function regionsFromDataset() {
+  const entry = REQUESTED_DATASET ? DATASETS.find((d) => d.id === REQUESTED_DATASET) : null;
+  if (!entry) return null;
+  return [{
+    id: String(entry.id).replace(/[^A-Za-z0-9_-]/g, '_'),
+    label: entry.label ?? entry.id,
+    file: entry.file,
+    attribution: ATTRIBUTION_MAPTERHORN,
+  }];
+}
+
+const QUERY_REGIONS = regionsFromQuery();
+const DATASET_REGIONS = QUERY_REGIONS ? null : regionsFromDataset();
+const GRADIENT_REGIONS = QUERY_REGIONS ?? DATASET_REGIONS ?? (await regionsFromManifest()) ?? DEFAULT_GRADIENT_REGIONS;
+
+// Welcher Eintrag aus datasets.json gerade zu sehen ist (für die Auswahl)
+export const CURRENT_DATASET = QUERY_REGIONS
+  ? null
+  : (DATASET_REGIONS ? REQUESTED_DATASET : (DATASETS.find((d) => d.file === GRADIENT_REGIONS[0]?.file)?.id ?? null));
 
 // Neue Tilesets (per Manifest oder ?pmtiles=) enthalten die robuste Metrik –
 // dann färbt die Karte standardmäßig danach. Die alten v02-Kacheln haben sie nicht.
@@ -223,6 +258,9 @@ const GRADIENT_COLOR_STOPS = [
 
 export async function initMap(container) {
   registerPmtilesProtocol();
+  // Ohne Position in der URL (#zoom/lat/lon) später auf den Datensatz springen,
+  // falls er nicht um die Voreinstellung (Berlin) herum liegt
+  const hadPosition = window.location.hash.length > 1;
 
   const map = new maplibregl.Map({
     container,
@@ -264,6 +302,7 @@ export async function initMap(container) {
 
   const regionUrls = await regionUrlsPromise;
   const variants = await detectVariants(regionUrls);
+  if (!hadPosition) await jumpToRegionIfElsewhere(map, regionUrls);
 
   addBasemapAndTerrainLayers(map);
   addGradientLayers(map, regionUrls);
@@ -274,6 +313,22 @@ export async function initMap(container) {
   // user actually toggles them on.
 
   return { map, variants, regionUrls };
+}
+
+// Liegt die Voreinstellung (Berlin) außerhalb der Kacheln, etwa beim
+// Stuttgart-Benchmark, auf deren Ausdehnung aus dem PMTiles-Header springen.
+async function jumpToRegionIfElsewhere(map, regionUrls) {
+  const url = Object.values(regionUrls)[0];
+  if (!url) return;
+  try {
+    const header = await new pmtiles.PMTiles(url.replace(/^pmtiles:\/\//, '')).getHeader();
+    const { minLon, minLat, maxLon, maxLat } = header;
+    const c = map.getCenter();
+    if (c.lng >= minLon && c.lng <= maxLon && c.lat >= minLat && c.lat <= maxLat) return;
+    map.fitBounds([[minLon, minLat], [maxLon, maxLat]], { padding: 30, duration: 0 });
+  } catch {
+    // ohne Header bleibt die Voreinstellung
+  }
 }
 
 // Welche Glättungs-Varianten tragen die Kacheln? Steht in den Feldern der

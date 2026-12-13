@@ -1141,6 +1141,10 @@ button {
   color: var(--text-secondary);
 }
 
+/* display: flex oben überstimmt sonst [hidden]: Ohne Varianten in den Kacheln
+   stand die Auswahl leer da */
+.variant-picker[hidden] { display: none; }
+
 .variant-picker select {
   flex: 1 1 auto;
   max-width: 62%;
@@ -1636,6 +1640,34 @@ button {
 
 .maplibregl-ctrl-attrib {
   font-size: 0.7rem;
+}
+
+/* Datensatz-Auswahl im Kartenmenü (datasets.json) */
+.dataset-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border-primary);
+}
+.dataset-row[hidden] { display: none; }
+.dataset-row label {
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+.dataset-row select {
+  font: inherit;
+  font-size: 0.85rem;
+  color: var(--text-primary);
+  background: var(--bg-primary);
+  border: 1px solid var(--border-primary);
+  border-radius: 8px;
+  padding: 6px 8px;
+}
+.dataset-note {
+  margin: 0;
+  font-size: 0.74rem;
+  color: var(--text-secondary);
 }
 
 /* Hinweis passend zum Gerät: Maus oder Finger */
