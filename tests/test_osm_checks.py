@@ -34,11 +34,15 @@ def run(tmp_path_factory):
     return ids, json.loads(diag.read_text()), pq_out, diag, tmp
 
 
-def test_crossing_without_node_same_layer_counts(run):
+def test_crossings_without_node_and_without_structure(run):
     ids, d, *_ = run
-    pairs = {frozenset((c["a"], c["b"])) for c in d["kreuzungen"]}
-    assert frozenset((ids["a"], ids["b"])) in pairs
-    assert not any(ids["layer1"] in p or ids["footway"] in p for p in pairs)
+    by_pair = {frozenset((c["a"], c["b"])): c for c in d["kreuzungen"]}
+    same = by_pair[frozenset((ids["a"], ids["b"]))]
+    assert same["layer"] == same["layer_b"] == 0
+    # layer=1 ohne bridge-Tag über einer Straße: fehlendes Bauwerk-Tag
+    other = by_pair[frozenset((ids["a"], ids["layer1"]))]
+    assert {other["layer"], other["layer_b"]} == {0, 1}
+    assert not any(ids["footway"] in p for p in by_pair)
 
 
 def test_steep_bridge_and_height_jump(run):
@@ -69,8 +73,8 @@ def test_unit_crossings_and_jumps():
     b = np.array([[50.0, -50.0], [50.0, 50.0]])
     out = find_unconnected_crossings([a, b], [np.array([1, 2]), np.array([3, 4])], [0, 0], ["residential", "tertiary"])
     assert len(out) == 1 and out[0][:2] == (0, 1) and out[0][2] == pytest.approx(50.0)
-    # gemeinsamer Knoten oder anderer layer: nichts
+    # gemeinsamer Knoten: nichts; Fußweg: nicht geprüft
     assert find_unconnected_crossings([a, b], [np.array([1, 2]), np.array([2, 4])], [0, 0], ["residential"] * 2) == []
-    assert find_unconnected_crossings([a, b], [np.array([1, 2]), np.array([3, 4])], [0, 1], ["residential"] * 2) == []
+    assert find_unconnected_crossings([a, b], [np.array([1, 2]), np.array([3, 4])], [0, 0], ["residential", "footway"]) == []
     jumps = height_jumps({7: (40.0, 11), 8: (40.0, 12)}, {7: (42.5, 13), 8: (40.5, 14)}, {7: 2, 8: 2})
     assert jumps == [(7, 2.5, 11, 13, 2)]

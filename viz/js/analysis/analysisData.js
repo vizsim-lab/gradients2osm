@@ -228,8 +228,9 @@ export const CHECKS = [
   {
     id: 'kreuzungen',
     label: 'Kreuzungen ohne Knoten',
-    info: 'Zwei Straßen auf gleichem layer kreuzen sich, ohne verbunden zu sein, und keine ist Brücke oder Tunnel. '
-      + 'Meist fehlt ein bridge/tunnel-Tag – dann rechnet eine Straße mit dem Gelände der anderen – oder ein Kreuzungsknoten.',
+    info: 'Zwei Straßen kreuzen sich, ohne verbunden zu sein, und keine ist Brücke oder Tunnel. Auf gleichem layer '
+      + 'fehlt meist ein Kreuzungsknoten oder ein bridge/tunnel-Tag, auf verschiedenem layer das Bauwerk-Tag – '
+      + 'dann rechnet die obere Straße mit dem Gelände der unteren.',
   },
   {
     id: 'hoehenspruenge',
@@ -253,7 +254,8 @@ export function checkEntries(doc, regionId, checkId) {
     const bbox = [c.lon - POINT_PAD, c.lat - POINT_PAD / 1.6, c.lon + POINT_PAD, c.lat + POINT_PAD / 1.6];
     if (checkId === 'kreuzungen') {
       return { key: `${regionId}:k${i}`, regionId, osmId: c.a, other: c.b, lon: c.lon, lat: c.lat, bbox,
-        value: null, hwA: c.hw_a, hwB: c.hw_b, layer: c.layer, properties: { highway: c.hw_a } };
+        value: null, hwA: c.hw_a, hwB: c.hw_b, layer: c.layer, layerB: c.layer_b ?? c.layer,
+        properties: { highway: c.hw_a } };
     }
     if (checkId === 'hoehenspruenge') {
       return { key: `${regionId}:n${c.node}`, regionId, osmId: c.way_tief, other: c.way_hoch, node: c.node,

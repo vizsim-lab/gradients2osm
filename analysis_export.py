@@ -154,9 +154,11 @@ def to_markdown(doc: dict, top: int = 10) -> str:
     if not p:
         lines.append("_Keine OSM-Prüfung (way_gradients.py ohne --diagnose-json)._\n")
         return "\n".join(lines)
+    same = sum(1 for c in p["kreuzungen"] if c.get("layer") == c.get("layer_b", c.get("layer")))
     lines += [
         "| Prüfung | Anzahl |", "|---|---|",
-        f"| Kreuzungen ohne gemeinsamen Knoten (gleicher layer, keine Brücke/Tunnel) | {len(p['kreuzungen']):,} |",
+        f"| Kreuzungen ohne gemeinsamen Knoten, gleicher layer, keine Brücke/Tunnel | {same:,} |",
+        f"| Kreuzungen auf verschiedenem layer, aber ohne Brücke/Tunnel | {len(p['kreuzungen']) - same:,} |",
         f"| Höhensprünge ab 1 m an Knoten | {len(p['hoehenspruenge']):,} |",
         f"| Brücken/Tunnel ohne Wert, weil zu steil | {len(p['bauwerke_zu_steil']):,} |", "",
     ]
@@ -178,8 +180,9 @@ def to_markdown(doc: dict, top: int = 10) -> str:
         lines += [f"Kreuzungen ohne gemeinsamen Knoten (die ersten {min(top, len(p['kreuzungen']))}):\n",
                   "| Way A | Way B | layer |", "|---|---|---|"]
         for c in p["kreuzungen"][:top]:
+            layers = c["layer"] if c.get("layer_b", c["layer"]) == c["layer"] else f"{c['layer']} / {c['layer_b']}"
             lines.append(f"| [{c['a']}]({OSM}/way/{c['a']}) {c['hw_a']} | [{c['b']}]({OSM}/way/{c['b']}) {c['hw_b']} "
-                         f"| {c['layer']} |")
+                         f"| {layers} |")
         lines.append("")
     return "\n".join(lines)
 

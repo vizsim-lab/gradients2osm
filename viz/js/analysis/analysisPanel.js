@@ -447,7 +447,9 @@ export function setupAnalysisPanel({ map, appState, regions, regionUrls, colorSt
         valueText: '×',
         valueColor: '#fdba74',
         title: `${highwayLabel(entry.hwA)} × ${highwayLabel(entry.hwB)}`,
-        sub: `kein gemeinsamer Knoten · layer ${entry.layer} · Ways ${entry.osmId}, ${entry.other}`,
+        sub: `${entry.layer === entry.layerB
+          ? `kein gemeinsamer Knoten · layer ${entry.layer}`
+          : `layer ${entry.layer} / ${entry.layerB} ohne Brücke/Tunnel`} · Ways ${entry.osmId}, ${entry.other}`,
         link: {
           href: `${OSM}/?mlat=${entry.lat}&mlon=${entry.lon}#map=19/${entry.lat}/${entry.lon}`,
           title: 'Stelle auf openstreetmap.org',

@@ -4,10 +4,11 @@ OSM-Prüfung: Stellen, an denen OSM-Daten und Höhenmodell nicht zusammenpassen.
 Nichts davon fließt in die Steigungen ein; die Listen helfen, Fehler in OSM
 (oder im DGM) zu finden, die sich sonst als Scheinsteigung zeigen:
 
-- Kreuzungen ohne gemeinsamen Knoten: Zwei Straßen auf gleichem layer kreuzen
-  sich, ohne verbunden zu sein, und keine ist als Brücke/Tunnel getaggt. Meist
-  fehlt ein bridge/tunnel-Tag (dann rechnet eine Straße mit dem Gelände der
-  anderen) oder ein Kreuzungsknoten.
+- Kreuzungen ohne gemeinsamen Knoten: Zwei Straßen kreuzen sich, ohne
+  verbunden zu sein, und keine ist als Brücke/Tunnel getaggt. Auf gleichem
+  layer fehlt meist ein Kreuzungsknoten oder ein bridge/tunnel-Tag, auf
+  verschiedenem layer fehlt das Bauwerk-Tag – dann rechnet die obere Straße mit
+  dem Gelände der unteren.
 - Höhensprünge an Knoten: Die geglätteten Profile der Ways, die sich an einem
   Knoten treffen, enden auf verschiedenen Höhen. Typisch für fehlende
   Brücken-/Tunnel-Tags, Rampen, Böschungen und Fehler im DGM.
@@ -36,9 +37,10 @@ def find_unconnected_crossings(
     exclude: set[str] = NOT_IN_TILES,
 ) -> list[tuple[int, int, float, float]]:
     """
-    Paare (k_a, k_b, x, y) von Straßen (Indizes in road_xy), die sich im Inneren
-    kreuzen, ohne einen Knoten zu teilen, auf gleichem layer. Geschlossene Ways
-    (Flächen, Kreisverkehre) zählen nicht. Koordinaten metrisch.
+    Paare (k_a, k_b, x, y) von Straßen (Indizes in road_xy, ohne Brücken und
+    Tunnel), die sich im Inneren kreuzen, ohne einen Knoten zu teilen. Ob der
+    layer gleich ist, entscheidet der Aufrufer. Geschlossene Ways (Flächen,
+    Kreisverkehre) zählen nicht. Koordinaten metrisch.
     """
     import shapely
     from shapely import STRtree
@@ -58,8 +60,6 @@ def find_unconnected_crossings(
         if ia >= ib:
             continue  # jedes Paar einmal
         ka, kb = idx[ia], idx[ib]
-        if road_layers[ka] != road_layers[kb]:
-            continue
         if np.intersect1d(road_nodes[ka], road_nodes[kb]).size:
             continue
         inter = shapely.intersection(lines[ia], lines[ib])

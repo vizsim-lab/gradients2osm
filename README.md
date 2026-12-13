@@ -178,7 +178,7 @@ Für die Pipeline braucht das PBF neben den Straßen auch die Brücken: `osmium 
 
 Mit `--diagnose-json` schreibt die Pipeline Stellen heraus, an denen OSM und Höhenmodell nicht zusammenpassen. In die Steigungen fließt das nicht ein; es hilft, Fehler zu finden, die sich sonst als Scheinsteigung zeigen:
 
-- **Kreuzungen ohne gemeinsamen Knoten:** Zwei Straßen auf gleichem `layer` kreuzen sich, ohne verbunden zu sein, und keine ist Brücke oder Tunnel (nur Klassen aus den Kacheln, ohne Flächen). Meist fehlt ein `bridge`/`tunnel`-Tag, dann rechnet eine Straße mit dem Gelände der anderen, oder es fehlt ein Kreuzungsknoten.
+- **Kreuzungen ohne gemeinsamen Knoten:** Zwei Straßen kreuzen sich, ohne verbunden zu sein, und keine ist Brücke oder Tunnel (nur Klassen aus den Kacheln, ohne Flächen). Auf gleichem `layer` fehlt meist ein Kreuzungsknoten oder ein `bridge`/`tunnel`-Tag, auf verschiedenem `layer` das Bauwerk-Tag – dann rechnet die obere Straße mit dem Gelände der unteren.
 - **Höhensprünge an Knoten:** Die geglätteten Profile der Ways, die sich an einem Knoten treffen, enden mindestens 1 m auseinander (nur Ways mit genug Messpunkten am Knoten). Typisch für fehlende Brücken- oder Tunnel-Tags, Rampen, Böschungen und Fehler im DGM.
 - **Zu steile Brücken/Tunnel:** Die Interpolation zwischen den Anschlüssen wäre steiler als `--wh-structure-max-grade-pct`; das Bauwerk bleibt ohne Wert. Meist hängt ein Ende in OSM auf der falschen Ebene.
 

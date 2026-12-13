@@ -1491,10 +1491,11 @@ def main() -> None:
             lon, lat = to_wgs84.transform(x, y)
             diagnose["kreuzungen"].append({
                 "a": ra.osm_id, "b": rb.osm_id, "hw_a": ra.highway, "hw_b": rb.highway,
-                "layer": ra.layer, "lon": round(lon, 7), "lat": round(lat, 7),
+                "layer": ra.layer, "layer_b": rb.layer, "lon": round(lon, 7), "lat": round(lat, 7),
             })
-        log.info("OSM-Prüfung: %d Kreuzungen ohne gemeinsamen Knoten (%.1f s).",
-                 len(crossings), time.perf_counter() - t_c)
+        n_other = sum(1 for c in diagnose["kreuzungen"] if c["layer"] != c["layer_b"])
+        log.info("OSM-Prüfung: %d Kreuzungen ohne gemeinsamen Knoten und ohne Brücke/Tunnel, davon %d auf "
+                 "verschiedenem layer (%.1f s).", len(crossings), n_other, time.perf_counter() - t_c)
 
     # Unterführungen: Straßen unter Brücken (Bahn, Straße, Weg …)
     under_by_k = {}
