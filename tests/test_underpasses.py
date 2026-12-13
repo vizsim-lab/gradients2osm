@@ -121,3 +121,15 @@ def test_mostly_covered_way_is_interpolated_like_an_approach():
     task.under = ((40.0, 58.0),)
     stats["length_m"] = 100.0
     assert classify_way(stats, task, WhParams())[0] != "approach"
+
+
+def test_masked_intervals_for_the_viz(results):
+    from way_gradients import masked_intervals
+
+    assert masked_intervals(np.arange(0, 30, 5.0), np.array([1, 0, 0, 1, 1, 0]), 5.0, 25.0) == "2.5-12.5;22.5-25.0"
+    assert masked_intervals(np.arange(0, 10, 5.0), np.ones(2), 5.0, 5.0) is None
+    ids, res = results
+    _, pq_path = res["an"]
+    t = pq.read_table(pq_path, columns=["osm_id", "dem_masked_iv"]).to_pydict()
+    iv = dict(zip(t["osm_id"], t["dem_masked_iv"]))
+    assert iv[ids["under"]] and iv[ids["west"]] is None

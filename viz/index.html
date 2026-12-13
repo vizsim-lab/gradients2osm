@@ -54,7 +54,79 @@
       </div>
     </div>
 
+    <!-- Durch die Kandidaten der Analyse gehen; bleibt beim Scrollen sichtbar -->
+    <div id="analysis-nav" class="analysis-navbar" hidden>
+      <span class="analysis-navbar-label">Analyse</span>
+      <span id="analysis-pos" class="analysis-pos"></span>
+      <span id="analysis-nav-tab" class="analysis-navbar-tab"></span>
+      <button type="button" id="analysis-list-btn" class="analysis-navbar-btn" title="Zur Liste">Liste</button>
+      <button type="button" id="analysis-prev" class="analysis-nav-btn" title="Vorheriger Kandidat" aria-label="Vorheriger Kandidat">‹</button>
+      <button type="button" id="analysis-next" class="analysis-nav-btn" title="Nächster Kandidat" aria-label="Nächster Kandidat">›</button>
+    </div>
+
     <div id="routing-panel-content" class="routing-content">
+      <details id="analysis-panel" class="analysis-panel">
+        <summary class="analysis-summary">
+          <span class="analysis-title">Analyse</span>
+          <span id="analysis-badge" class="analysis-badge" title="Kandidaten im Ausschnitt"></span>
+          <span class="analysis-summary-hint">steilste Abschnitte, Abweichungen</span>
+        </summary>
+        <div class="analysis-body">
+          <div class="analysis-tabs" role="tablist" aria-label="Analyse">
+            <button type="button" class="analysis-tab" data-tab="steil" role="tab">Steilste kurze</button>
+            <button type="button" class="analysis-tab" data-tab="abweichung" role="tab">Größte Abweichung</button>
+          </div>
+          <p class="analysis-scope">
+            <span id="analysis-scope-text"></span>
+            <button type="button" id="analysis-refresh" class="analysis-refresh" title="Liste für den aktuellen Kartenausschnitt neu berechnen" hidden>↻ aktueller Ausschnitt</button>
+          </p>
+
+          <div class="analysis-pane" data-pane="steil">
+            <div class="analysis-controls">
+              <label>kürzer als
+                <select id="analysis-maxlen">
+                  <option value="30">30 m</option>
+                  <option value="60">60 m</option>
+                  <option value="100">100 m</option>
+                  <option value="">beliebig</option>
+                </select>
+              </label>
+              <label>ab
+                <select id="analysis-mingrade">
+                  <option value="4">4 %</option>
+                  <option value="6">6 %</option>
+                  <option value="8">8 %</option>
+                  <option value="10">10 %</option>
+                </select>
+              </label>
+            </div>
+            <p id="analysis-metric-hint" class="analysis-hint"></p>
+            <div id="analysis-cats" class="analysis-cats"></div>
+            <ol id="analysis-list-steil" class="analysis-list"></ol>
+          </div>
+
+          <div class="analysis-pane" data-pane="abweichung" hidden>
+            <div class="analysis-controls">
+              <select id="analysis-metric-a" aria-label="Kenngröße A"></select>
+              <span>gegen</span>
+              <select id="analysis-metric-b" aria-label="Kenngröße B"></select>
+            </div>
+            <div class="analysis-controls">
+              <label>kürzer als
+                <select id="analysis-maxlen-diff">
+                  <option value="30">30 m</option>
+                  <option value="60">60 m</option>
+                  <option value="100">100 m</option>
+                  <option value="">beliebig</option>
+                </select>
+              </label>
+            </div>
+            <p id="analysis-diff-hint" class="analysis-hint"></p>
+            <ol id="analysis-list-abweichung" class="analysis-list"></ol>
+          </div>
+        </div>
+      </details>
+
       <div id="routing-note" class="routing-note">
         Fahre mit der Maus über ein Straßensegment für das Höhenprofil — Klick pinnt es, <kbd>Strg</kbd>+Klick hängt weitere an die Route. <kbd>ESC</kbd> löst alles.
       </div>
@@ -98,6 +170,9 @@
             <strong id="live-samples">-</strong>
           </div>
         </div>
+        <p id="profile-mask-note" class="profile-mask-note" hidden>
+          <span class="profile-mask-swatch"></span>Schraffiert: ohne DGM gerechnet (unter einer Brücke, am Brückenanschluss oder interpoliert).
+        </p>
         <p id="live-length-warning" class="live-length-warning" hidden></p>
       </section>
 
