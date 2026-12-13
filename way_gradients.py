@@ -91,6 +91,7 @@ from network_smoothing import (
 )
 from underpasses import DEFAULT_BUFFER_M as DEFAULT_UNDERPASS_BUFFER_M
 from underpasses import Structure, find_underpasses, structure_kind
+from osm_checks import find_unconnected_crossings, height_jumps
 from profile_smoothing import (
     DEFAULT_GAIN_HYSTERESIS_M,
     DEFAULT_WH_BRIDGE_BUFFER_M,
@@ -641,6 +642,7 @@ class WayRecord:
     decoupled: bool
     tags: dict | None
     layer: int = 0
+    highway: str = ""
 
 
 class WayCounter(osmium.SimpleHandler):
@@ -715,6 +717,7 @@ class WayCollector(osmium.SimpleHandler):
                 decoupled=is_dem_decoupled(tags),
                 tags={k: v for k, v in tags} if self.collect_tags else None,
                 layer=parse_layer(tags.get("layer")),
+                highway=tags.get("highway") or "",
             )
         )
         self.progress.update(1)
@@ -1216,6 +1219,28 @@ def compute_variants(
     return lines
 
 
+def write_diagnose(path: Path, diagnose: dict, node_lo, node_hi, node_count, records: list[WayRecord]) -> None:
+    """OSM-Prüfung als JSON (osm_checks.py); Höhensprünge mit Lage des Knotens."""
+    jumps = height_jumps(node_lo, node_hi, node_count)
+    by_id = {rec.osm_id: rec for rec in records}
+    for n, jump, w_lo, w_hi, count in jumps:
+        rec = by_id.get(w_lo)
+        hit = np.flatnonzero(rec.node_ids == n) if rec is not None else []
+        if not len(hit):
+            continue
+        lon, lat = rec.coords[int(hit[0])]
+        diagnose["hoehenspruenge"].append({
+            "node": int(n), "jump_m": round(float(jump), 2), "way_tief": int(w_lo), "way_hoch": int(w_hi),
+            "ways": int(count), "hw_tief": rec.highway, "hw_hoch": by_id[w_hi].highway if w_hi in by_id else "",
+            "lon": round(float(lon), 7), "lat": round(float(lat), 7),
+        })
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8") as fh:
+        json.dump({"version": 1, **diagnose}, fh, ensure_ascii=False)
+    log.info("OSM-Prüfung: %d Kreuzungen ohne Knoten, %d Höhensprünge ab 1 m, %d zu steile Bauwerke → %s",
+             len(diagnose["kreuzungen"]), len(diagnose["hoehenspruenge"]), len(diagnose["bauwerke_zu_steil"]), path)
+
+
 def default_workers() -> int:
     count = os.process_cpu_count() if hasattr(os, "process_cpu_count") else os.cpu_count()
     return max(1, count or 1)
@@ -1247,6 +1272,9 @@ def main() -> None:
                         help="Straßen unter Brücken erkennen und dort das DGM nicht verwenden (Default an)")
     parser.add_argument("--unterfuehrung-puffer-m", type=float, default=DEFAULT_UNDERPASS_BUFFER_M,
                         help="Unterführungen: zusätzlich so viele Meter vor und hinter dem Brückendeck maskieren (Default 5)")
+    parser.add_argument("--diagnose-json", type=Path, default=None,
+                        help="OSM-Prüfung als JSON: Kreuzungen ohne gemeinsamen Knoten, Höhensprünge an Knoten, "
+                             "zu steile Brücken/Tunnel (Grundlage für analysis_export.py)")
     parser.add_argument("--rohprofil-bis-m", type=float, default=0.0,
                         help="Diagnose: Rohhöhen für Ways kürzer als dies in die Spalte rohprofil (GeoParquet) schreiben")
     parser.add_argument("--varianten", default="",
@@ -1326,6 +1354,8 @@ def main() -> None:
     if args.out_fgb is not None:
         args.out_fgb = resolve_output_path(args.out_fgb)
         check_fgb_deps()
+    if args.diagnose_json is not None:
+        args.diagnose_json = resolve_output_path(args.diagnose_json)
 
     if not args.pbf.exists():
         raise SystemExit(f"PBF nicht gefunden: {args.pbf}")
@@ -1436,19 +1466,42 @@ def main() -> None:
         d, _ = struct_tree.query(np.column_stack([ex, ey]))
         end_mask = np.maximum(0.0, buf - np.asarray(d, dtype=float).reshape(-1, 2))
 
+    def metric(coord_list):
+        allc = np.concatenate(coord_list)
+        ux, uy = to_metric.transform(allc[:, 0], allc[:, 1])
+        xy = np.column_stack([ux, uy])
+        return np.split(xy, np.cumsum([len(c) for c in coord_list])[:-1])
+
+    road_xy = None
+    if normal_idx and ((args.unterfuehrungen == "an" and collector.structures) or args.diagnose_json):
+        road_xy = metric([records[i].coords for i in normal_idx])
+
+    # OSM-Prüfung: Straßen, die sich ohne gemeinsamen Knoten kreuzen
+    diagnose: dict | None = None
+    if args.diagnose_json is not None:
+        t_c = time.perf_counter()
+        crossings = find_unconnected_crossings(
+            road_xy or [], [records[i].node_ids for i in normal_idx],
+            [records[i].layer for i in normal_idx], [records[i].highway for i in normal_idx],
+        )
+        diagnose = {"kreuzungen": [], "hoehenspruenge": [], "bauwerke_zu_steil": []}
+        to_wgs84 = Transformer.from_crs(args.target_crs, "EPSG:4326", always_xy=True)
+        for ka, kb, x, y in crossings:
+            ra, rb = records[normal_idx[ka]], records[normal_idx[kb]]
+            lon, lat = to_wgs84.transform(x, y)
+            diagnose["kreuzungen"].append({
+                "a": ra.osm_id, "b": rb.osm_id, "hw_a": ra.highway, "hw_b": rb.highway,
+                "layer": ra.layer, "lon": round(lon, 7), "lat": round(lat, 7),
+            })
+        log.info("OSM-Prüfung: %d Kreuzungen ohne gemeinsamen Knoten (%.1f s).",
+                 len(crossings), time.perf_counter() - t_c)
+
     # Unterführungen: Straßen unter Brücken (Bahn, Straße, Weg …)
     under_by_k = {}
     if args.unterfuehrungen == "an" and collector.structures and normal_idx:
         t_u = time.perf_counter()
-
-        def metric(coord_list):
-            allc = np.concatenate(coord_list)
-            ux, uy = to_metric.transform(allc[:, 0], allc[:, 1])
-            xy = np.column_stack([ux, uy])
-            return np.split(xy, np.cumsum([len(c) for c in coord_list])[:-1])
-
         under_by_k = find_underpasses(
-            metric([records[i].coords for i in normal_idx]),
+            road_xy,
             [records[i].node_ids for i in normal_idx],
             collector.structures,
             metric([st.coords for st in collector.structures]),
@@ -1495,6 +1548,9 @@ def main() -> None:
     dem_stats: dict[str, int] = defaultdict(int)
 
     pending: list[tuple[WayRecord, dict, bool]] = []
+    node_lo: dict[int, tuple[float, int]] = {}
+    node_hi: dict[int, tuple[float, int]] = {}
+    node_count: dict[int, int] = defaultdict(int)
 
     def emit(rec: WayRecord, stats: dict, bridge_adjacent: bool) -> None:
         if variants:
@@ -1544,6 +1600,14 @@ def main() -> None:
                             n = int(rec.node_ids[i])
                             node_sum_r[n] += r
                             node_sum_rh[n] += r * h
+                            if diagnose is not None and r >= wh_params.anchor_min_support:
+                                lo = node_lo.get(n)
+                                if lo is None or h < lo[0]:
+                                    node_lo[n] = (h, rec.osm_id)
+                                hi = node_hi.get(n)
+                                if hi is None or h > hi[0]:
+                                    node_hi[n] = (h, rec.osm_id)
+                                node_count[n] += 1
                         if kind == "short":
                             short_ways.append((rec, stats, is_adjacent))
                         else:
@@ -1610,6 +1674,13 @@ def main() -> None:
                     if stats["wh"] is not None and abs(stats["wh"]["grade_wh_net"]) > max_grade:
                         # Anschlussknoten auf verschiedenen Ebenen (z. B. Rampe vs. Straße
                         # darunter): lieber kein Wert als eine erfundene Steigung.
+                        if diagnose is not None:
+                            mid = rec.coords[len(rec.coords) // 2]
+                            diagnose["bauwerke_zu_steil"].append({
+                                "way": rec.osm_id, "net_pct": round(stats["wh"]["grade_wh_net"] * 100.0, 1),
+                                "length_m": round(stats["length_m"], 1), "highway": rec.highway,
+                                "lon": round(float(mid[0]), 7), "lat": round(float(mid[1]), 7),
+                            })
                         stats["wh"] = None
                         n_implausible += 1
                     n_ok += stats["wh"] is not None
@@ -1648,6 +1719,9 @@ def main() -> None:
                 if sum(under_ends):
                     log.info("Unterführungen: %d Ways ganz unter einer Brücke; zwischen zwei Höhen interpoliert: %d, "
                              "nur eine Höhe (flach): %d, ohne Höhe: %d.", sum(under_ends), *under_ends)
+
+            if diagnose is not None:
+                write_diagnose(args.diagnose_json, diagnose, node_lo, node_hi, node_count, records)
 
             if variants:
                 for line in compute_variants(pending, variants, to_metric, dem, args.target_crs, shared_nodes,

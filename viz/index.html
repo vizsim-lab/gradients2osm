@@ -69,12 +69,17 @@
         <summary class="analysis-summary">
           <span class="analysis-title">Analyse</span>
           <span id="analysis-badge" class="analysis-badge" title="Kandidaten im Ausschnitt"></span>
-          <span class="analysis-summary-hint">steilste Abschnitte, Abweichungen</span>
+          <span class="analysis-summary-hint">steilste Abschnitte, Abweichungen, OSM-Prüfung</span>
         </summary>
         <div class="analysis-body">
           <div class="analysis-tabs" role="tablist" aria-label="Analyse">
             <button type="button" class="analysis-tab" data-tab="steil" role="tab">Steilste kurze</button>
-            <button type="button" class="analysis-tab" data-tab="abweichung" role="tab">Größte Abweichung</button>
+            <button type="button" class="analysis-tab" data-tab="abweichung" role="tab">Abweichung</button>
+            <button type="button" class="analysis-tab" data-tab="osm" role="tab">OSM-Prüfung</button>
+          </div>
+          <div class="analysis-scope-switch" role="group" aria-label="Bereich">
+            <button type="button" class="analysis-scope-btn" data-scope="ausschnitt">Kartenausschnitt</button>
+            <button type="button" class="analysis-scope-btn" data-scope="region">ganze Region</button>
           </div>
           <p class="analysis-scope">
             <span id="analysis-scope-text"></span>
@@ -123,6 +128,14 @@
             </div>
             <p id="analysis-diff-hint" class="analysis-hint"></p>
             <ol id="analysis-list-abweichung" class="analysis-list"></ol>
+          </div>
+
+          <div class="analysis-pane" data-pane="osm" hidden>
+            <div class="analysis-controls">
+              <select id="analysis-check" aria-label="Prüfung"></select>
+            </div>
+            <p id="analysis-check-hint" class="analysis-hint"></p>
+            <ol id="analysis-list-osm" class="analysis-list"></ol>
           </div>
         </div>
       </details>

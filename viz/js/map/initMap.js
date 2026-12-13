@@ -273,7 +273,7 @@ export async function initMap(container) {
   // the setMapBuildings / setMapRelief helpers below the first time the
   // user actually toggles them on.
 
-  return { map, variants };
+  return { map, variants, regionUrls };
 }
 
 // Welche Glättungs-Varianten tragen die Kacheln? Steht in den Feldern der

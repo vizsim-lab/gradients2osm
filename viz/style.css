@@ -639,6 +639,28 @@ button {
 .analysis-tab.selected { background: #c2410c; color: #ffffff; font-weight: 600; }
 
 .analysis-pane[hidden] { display: none; }
+
+.analysis-scope-switch {
+  display: inline-flex;
+  align-self: flex-start;
+  border: 1px solid var(--border-primary);
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--bg-primary);
+}
+
+.analysis-scope-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 0.72rem;
+  padding: 3px 10px;
+  cursor: pointer;
+}
+.analysis-scope-btn + .analysis-scope-btn { border-left: 1px solid var(--border-primary); }
+.analysis-scope-btn:hover:not(:disabled) { background: var(--bg-tertiary); color: var(--text-primary); }
+.analysis-scope-btn.selected { background: #fed7aa; color: #9a3412; font-weight: 600; }
+.analysis-scope-btn:disabled { color: var(--border-secondary); cursor: default; }
 .analysis-pane {
   display: flex;
   flex-direction: column;

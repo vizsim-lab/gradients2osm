@@ -112,7 +112,7 @@ jobs:
             echo "::notice title=$name::$((SECONDS - start)) s mit $(nproc) Prozessen"
           }
           variant z14           --dem mapterhorn:input/dem14 --dem-zoom 14 --varianten "$VARIANTEN_ALLE" \
-            --rohprofil-bis-m 60
+            --rohprofil-bis-m 60 --diagnose-json output/z14_diagnose.json
           variant z14_ohne_unterf --dem mapterhorn:input/dem14 --dem-zoom 14 --unterfuehrungen aus \
             --rohprofil-bis-m 60
           variant z14_ohne_netz --dem mapterhorn:input/dem14 --dem-zoom 14 \
@@ -185,6 +185,8 @@ jobs:
             --run "netz15=output/z14.parquet#netz15" --run "netz15_ohne_trend=output/z14.parquet#netz15_ohne_trend" \
             --run "netz30_ohne_trend=output/z14.parquet#netz30_ohne_trend" \
             --run z14=output/z14.parquet --markdown output/ausreisser.md
+          uv run python analysis_export.py --parquet output/z14.parquet --diagnose output/z14_diagnose.json \
+            --out output/berlin_benchmark.analyse.json --markdown output/pruefung.md
           {
             cat output/rangliste.md
             echo
@@ -193,6 +195,8 @@ jobs:
             cat output/ausreisser.md
             echo
             cat output/ausreisser_unterf.md
+            echo
+            cat output/pruefung.md
             echo
             echo "<details><summary>Einzelheiten zur Hauptvariante (Abdeckung, Rauschboden, Stabilität, incline)</summary>"
             echo
@@ -225,6 +229,7 @@ jobs:
             output/*.md
             output/*.parquet
             output/berlin_benchmark.mlt.pmtiles
+            output/berlin_benchmark.analyse.json
           retention-days: 14
 
       - name: Kacheln nach B2 (falls Secrets gesetzt)
@@ -237,4 +242,5 @@ jobs:
           uv tool install b2
           b2 account authorize > /dev/null
           b2 file upload --no-progress "$B2_BUCKET_NAME" output/berlin_benchmark.mlt.pmtiles berlin_benchmark.mlt.pmtiles
+          b2 file upload --no-progress "$B2_BUCKET_NAME" output/berlin_benchmark.analyse.json berlin_benchmark.analyse.json
           echo "Ansehen: https://vizsim-lab.github.io/gradients2osm/viz/?pmtiles=berlin_benchmark.mlt.pmtiles" >> "$GITHUB_STEP_SUMMARY"

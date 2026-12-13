@@ -402,3 +402,53 @@ def make_pbf_underpass(path: Path) -> dict[str, int]:
         for i, refs, tags in ways:
             w.add_way(mutable.Way(id=i, nodes=refs, tags=tags, version=1))
     return {"west": 301, "under": 302, "east": 303, "steg": 305, "zufahrt": 307}
+
+
+def make_pbf_osm_checks(path: Path) -> dict[str, int]:
+    """
+    Fälle für die OSM-Prüfung (osm_checks.py):
+    - zwei Wohnstraßen kreuzen sich ohne gemeinsamen Knoten (zählt),
+    - eine Straße mit layer=1 kreuzt ohne Knoten (zählt nicht), ein Fußweg ebenso,
+    - eine 34-m-Brücke vom Gelände hinunter auf den Trogboden (6 m): zu steil,
+    - ein Weg auf dem Trogboden endet an der Trogwand, wo ein Weg oben beginnt: Höhensprung.
+    """
+    import osmium
+    from osmium.osm import mutable
+
+    nodes: list[tuple[int, float, float]] = []
+    ways: list[tuple[int, list[int], dict]] = []
+    nid = [14000]
+
+    def node(lon, lat):
+        nid[0] += 1
+        nodes.append((nid[0], float(lon), float(lat)))
+        return nid[0]
+
+    def line(points):
+        return [node(lo, la) for lo, la in points]
+
+    # Kreuzungen
+    x1 = line([(13.3990, 52.4800), (13.3995, 52.4800), (13.4000, 52.4800), (13.4005, 52.4800), (13.4010, 52.4800)])
+    ways.append((401, x1, {"highway": "residential", "name": "Querstraße A"}))
+    ways.append((402, line([(13.40025, 52.4790), (13.40025, 52.4810)]), {"highway": "residential", "name": "Querstraße B"}))
+    ways.append((403, line([(13.40075, 52.4790), (13.40075, 52.4810)]), {"highway": "residential", "layer": "1"}))
+    ways.append((404, line([(13.39925, 52.4790), (13.39925, 52.4810)]), {"highway": "footway"}))
+    # Brücke hinunter in den Trog (Westwand bei lon 13.4185)
+    top_w = line([(13.4170, 52.4878), (13.4175, 52.4878), (13.4181, 52.4878)])
+    floor_w = line([(13.4186, 52.4878), (13.4190, 52.4878), (13.4194, 52.4878)])
+    ways.append((405, top_w, {"highway": "residential", "name": "Oben"}))
+    ways.append((406, [top_w[-1], floor_w[0]], {"highway": "residential", "bridge": "yes", "layer": "1"}))
+    ways.append((407, floor_w, {"highway": "residential", "name": "Trogboden"}))
+    # Höhensprung an der Ostwand (lon 13.4195)
+    wall = node(13.4195, 52.4880)
+    ways.append((408, [*line([(13.41875, 52.4880), (13.4191, 52.4880)]), wall], {"highway": "residential", "name": "Boden Ost"}))
+    ways.append((409, [wall, *line([(13.4197, 52.4880), (13.41995, 52.4880)])], {"highway": "residential", "name": "Oben Ost"}))
+
+    if path.exists():
+        path.unlink()
+    with osmium.SimpleWriter(str(path)) as w:
+        for i, lo, la in sorted(nodes):
+            w.add_node(mutable.Node(id=i, location=(lo, la), version=1))
+        for i, refs, tags in ways:
+            w.add_way(mutable.Way(id=i, nodes=refs, tags=tags, version=1))
+    return {"a": 401, "b": 402, "layer1": 403, "footway": 404, "bridge": 406, "floor_east": 408, "top_east": 409}
