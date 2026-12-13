@@ -43,6 +43,17 @@ Das DGM zeigt dort das Gelände unter bzw. über dem Bauwerk. Die klassischen Sp
 
 **Kurze Zufahrten** (unter `--wh-approach-max-len-m`, mit `layer` > 0 unter `--wh-approach-layer-max-len-m`), die an einem Bauwerk enden, behandelt die Pipeline wie das Bauwerk selbst. Das fängt den häufigsten Fall im Berliner Benchmark ab: Brückenenden, die in OSM ein paar Meter neben dem Widerlager liegen. Weil ein Bauwerk das DGM immer Richtung „steiler“ verfälscht (Senke unter der Brücke), zählt die Interpolation bei Zufahrten nur, wenn sie flacher ausfällt als das eigene Profil und unter `--wh-structure-max-grade-pct` bleibt.
 
+## Zu steil für die Straßenklasse
+
+Kurze Ways (unter `--wh-class-check-max-len-m`, 100 m) dürfen nicht steiler sein, als ihre Straßenklasse hergibt (`--wh-class-max-grade`): motorway und trunk 8 %, primary und secondary 12 %, tertiary 18 %, Rampen (`_link`) wie ihre Klasse, alle anderen ohne Grenze. Liegt das eigene Profil darüber, zeigt das DGM fast immer etwas anderes als die Straße: eine Stützmauer oder Trogwand neben der Linie, den Einschnitt unter einer Brücke, der über die maskierten Meter hinausreicht, oder eine Brücke ohne `bridge`-Tag.
+
+- Solche Ways laufen wie Brückenzufahrten gerade zwischen ihren Nachbarn, wenn das unter der Grenze bleibt.
+- Liegen die Nachbarn selbst so weit auseinander (etwa eine Rampe zwischen zwei Ebenen eines Knotens), bekommt der Way **keinen Wert** und steht in der OSM-Prüfung.
+- Ebenso laufen kurze Ways an einer Brücke gerade zwischen ihren Nachbarn, wenn ihre Unsicherheit mindestens `--wh-bridge-uncert-max-pct` (2,5 %) beträgt, sofern das flacher ist.
+- Lange Ways behalten ihr Profil: Über die Länge ist der Wert aus dem DGM belastbar, und echte steile Straßen sollen nicht verschwinden.
+
+Beispiele aus den Benchmarks: Frankfurter Allee an der Ringbahn (Berlin, primary, 44 m, 12,6 %, der Einschnitt reicht über die Maske hinaus) und eine 21-m-Rampe an der B 10/B 14 bei der Leuze (Stuttgart, primary_link, 40,5 %, 8-m-Stufe im DGM). Dieselben Regeln gelten für die Netz-Varianten.
+
 ## Unterführungen
 
 Unter einer Brücke hat das DGM keine Bodenpunkte und interpoliert zwischen dem, was ringsum liegt, an Bahndämmen auch zwischen den Dammschultern. Entlang der Straße darunter entsteht ein Buckel, den es nicht gibt.
@@ -71,6 +82,7 @@ Mit `--diagnose-json` schreibt die Pipeline Stellen heraus, an denen OSM und Hö
 - **Kreuzungen ohne gemeinsamen Knoten:** Zwei Straßen kreuzen sich ohne Verbindung, und keine ist Brücke oder Tunnel. Auf gleichem `layer` fehlt meist ein Knoten oder ein `bridge`/`tunnel`-Tag, auf verschiedenem `layer` das Bauwerk-Tag.
 - **Höhensprünge an Knoten:** Die geglätteten Profile der Ways an einem Knoten enden mindestens 1 m auseinander. Typisch für fehlende Bauwerk-Tags, Rampen, Böschungen und DGM-Fehler.
 - **Zu steile Brücken/Tunnel:** Die Interpolation wäre steiler als `--wh-structure-max-grade-pct`; das Bauwerk bleibt ohne Wert. Meist hängt ein Ende in OSM auf der falschen Ebene.
+- **Zu steil für die Straßenklasse:** kurze Ways, die auch zwischen ihren Nachbarn über der Grenze ihrer Klasse lägen und deshalb keinen Wert haben (siehe oben).
 
 `analysis_export.py` legt die Prüfung zusammen mit vorausgewählten Wegen (kurz unter 100 m und ab 4 % in einer Kenngröße, oder ≥ 3 pp Abweichung zwischen zwei Kenngrößen; höchstens 20.000) als `<name>.analyse.json` neben die Kacheln. Die Workflows erzeugen sie automatisch; die Karte zeigt sie im Analyse-Modus.
 

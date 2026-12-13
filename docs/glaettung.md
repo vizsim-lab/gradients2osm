@@ -16,7 +16,7 @@ Welche Glättung echte Steigungen am besten trifft, prüft `--varianten`: Es rec
 | `valhalla` | Rohhöhen alle 60 m, Steigung 0 unter 10 m, wie der Router Valhalla |
 | `roh` | Rohhöhen alle 5 m ohne Glättung, als Untergrenze |
 
-**Bauwerke in allen Netz-Varianten:** Brücken, Tunnel, überdeckte Ways, kurze Brückenzufahrten (unter 40 m, auf `layer` > 0 unter 120 m) und Ways, die mindestens zur Hälfte unter einer Brücke liegen, zählen nur mit ihren Knoten, wie bei Robust. Bei Netz mit Krümmung bilden sie zusammen mit den maskierten 15 m an Brückenenden eine Lücke ohne Krümmungsterm, die gerade zwischen den letzten Messwerten beiderseits gefüllt wird. Verlängerte man dort die Steigung der letzten Messwerte, machte schon geringes Rauschen kurze Brücken steil.
+**Bauwerke in allen Netz-Varianten:** Brücken, Tunnel, überdeckte Ways, kurze Brückenzufahrten (unter 40 m, auf `layer` > 0 unter 120 m), Ways, die mindestens zur Hälfte unter einer Brücke liegen, und kurze Ways, die für ihre Straßenklasse zu steil oder an einer Brücke sehr unsicher sind, zählen nur mit ihren Knoten, wie bei Robust. Bleibt ein Way dann über der Grenze seiner Straßenklasse, bekommt er auch hier keinen Wert. Bei Netz mit Krümmung bilden sie zusammen mit den maskierten 15 m an Brückenenden eine Lücke ohne Krümmungsterm, die gerade zwischen den letzten Messwerten beiderseits gefüllt wird. Verlängerte man dort die Steigung der letzten Messwerte, machte schon geringes Rauschen kurze Brücken steil.
 
 Gelöst wird mit CG (Jacobi-Vorkonditionierung, Startwert aus der Netzglättung erster Ordnung). Netz mit Krümmung braucht für Stuttgart rund 17 s je Zoomstufe, für Berlin (2,4 Mio. Punkte) rund 3 Minuten.
 

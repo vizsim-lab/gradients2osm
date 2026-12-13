@@ -41,7 +41,7 @@ Alle Spalten, Sonderfälle, Höhenquellen und CLI-Optionen: [docs/referenz.md](d
 
 1. **Abtasten:** Höhe alle 5 m entlang jedes Ways aus dem DGM (z14, bilinear).
 2. **Maskieren:** die 15 m vor Brückenenden und das Stück unter Brücken, wo das DGM nicht die Straße zeigt.
-3. **Glätten:** Hauptverfahren ist **Robust**. Es glättet jeden Way für sich (Whittaker, Glättungslänge 80 m), verankert kurze Ways an den Höhen ihrer Kreuzungen und führt Brücken, Tunnel, kurze Zufahrten und Wege unter Brücken gerade zwischen ihren Nachbarn.
+3. **Glätten:** Hauptverfahren ist **Robust**. Es glättet jeden Way für sich (Whittaker, Glättungslänge 80 m), verankert kurze Ways an den Höhen ihrer Kreuzungen und führt Brücken, Tunnel, kurze Zufahrten und Wege unter Brücken gerade zwischen ihren Nachbarn. Kurze Wege, die für ihre Straßenklasse unmöglich steil wären, laufen ebenso zwischen ihren Nachbarn oder bleiben ohne Wert.
 4. **Kennzahlen** aus dem geglätteten Profil, die Unsicherheit zusätzlich aus seitlich versetzten Profilen.
 
 Zum Vergleich rechnet der Benchmark weitere Verfahren mit, vor allem **Netz mit Krümmung**: dieselbe Glättung, aber in einer einzigen Rechnung über das ganze Netz, sodass jede Kreuzung genau eine Höhe hat. Im Testgebiet mit bekannter Wahrheit trifft sie die Steigungen etwa doppelt so genau wie Robust und ist Favorit für das nächste Hauptverfahren. Ihre Schwäche sind echte kurze Senken an Unterführungen.

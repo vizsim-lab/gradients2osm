@@ -105,11 +105,16 @@ from profile_smoothing import (
     DEFAULT_ANCHOR_RADIUS_M,
     DEFAULT_APPROACH_LAYER_MAX_LEN_M,
     DEFAULT_APPROACH_MAX_LEN_M,
+    DEFAULT_BRIDGE_UNCERT_MAX,
+    DEFAULT_CLASS_CHECK_MAX_LEN_M,
+    DEFAULT_CLASS_MAX_GRADE,
     DEFAULT_STRUCTURE_MAX_GRADE,
     DEFAULT_UNCERT_DEM_SIGMA_M,
     DEFAULT_UNCERT_LATERAL_M,
     WhParams,
     apply_anchors,
+    class_max_grade,
+    parse_class_max_grade,
     grade_uncertainty,
     lateral_offsets,
     support_count,
@@ -982,6 +987,7 @@ class WayTask:
     mask_last: float
     query_idx: list[int]
     under: tuple = ()  # Abschnitte unter Brücken (underpasses.py)
+    highway: str = ""  # for the plausibility check by road class
 
 
 # Liegt mindestens dieser Anteil eines Ways unter einer Brücke, wird er wie eine
@@ -991,11 +997,23 @@ UNDER_APPROACH_SHARE = 0.5
 
 def classify_way(stats: dict, task: WayTask, wh: WhParams) -> tuple[str, bool]:
     """
-    Wie geht es nach Pass A weiter? "approach" (kurze Brückenzufahrt: wie das
-    Bauwerk interpolieren), "short" (in Pass B verankern) oder "done".
+    What happens after pass A: "approach" (runs straight between its
+    neighbours like a bridge), "short" (anchored in pass B) or "done".
+
+    Approaches (reason in stats["approach_reason"]): ways mostly under a
+    bridge, short bridge approaches, short ways steeper than plausible for
+    their road class (stats["class_max_grade"]), and short ways at a bridge
+    with a large uncertainty (DEM cut or wall beside the line).
     """
     is_adjacent = task.drop_first or task.drop_last or task.mask_first > 0 or task.mask_last > 0
     length = stats["length_m"]
+    own = stats["wh"]
+    if own is not None and length < wh.class_check_max_len_m:
+        # Short and steeper than plausible for its road class: remember the
+        # limit; after the interpolation the way gets no value if it stays above
+        limit = class_max_grade(wh, task.highway)
+        if limit is not None and own["gradient_wh"] > limit:
+            stats["class_max_grade"] = limit
     if task.under:
         masked = sum(max(0.0, min(b, length) - max(a, 0.0)) for a, b in task.under)
         if stats["wh"] is None or masked >= UNDER_APPROACH_SHARE * length:
@@ -1003,15 +1021,46 @@ def classify_way(stats: dict, task: WayTask, wh: WhParams) -> tuple[str, bool]:
             # wie ein Bauwerk zwischen den Nachbarn interpolieren. Auch Stückchen
             # unter der Mindestlänge: Sie verbinden die Kette, einen eigenen Wert
             # bekommen sie wie sonst erst ab der Mindestlänge.
+            stats["approach_reason"] = "unter Brücke"
             return "approach", is_adjacent
     if is_adjacent and (
         length < wh.approach_max_len_m
         or (task.layer > 0 and length < wh.approach_layer_max_len_m)
     ):
+        stats["approach_reason"] = "Zufahrt"
+        return "approach", is_adjacent
+    if "class_max_grade" in stats:
+        stats["approach_reason"] = "zu steil für die Straßenklasse"
+        return "approach", is_adjacent
+    uncert = (stats.get("uncert") or {}).get("grade_uncert")
+    if is_adjacent and own is not None and length < wh.class_check_max_len_m and uncert is not None \
+            and uncert >= wh.bridge_uncert_max:
+        # very uncertain next to a bridge: DEM cut or wall beside the line
+        stats["approach_reason"] = "unsicher an Brücke"
         return "approach", is_adjacent
     if wh.anchor_max_len_m > 0 and stats["wh_raw"] is not None and length < wh.anchor_max_len_m:
         return "short", is_adjacent
     return "done", is_adjacent
+
+
+def approach_choice(own: dict | None, interp: dict | None, limit: float | None, max_grade: float) -> str:
+    """
+    After the interpolation: "interp" (use the straight line between the
+    neighbours), "own" (keep the own profile) or "none" (no value).
+
+    The DEM next to a structure is biased towards "steeper", so the straight
+    line only counts if it is flatter and plausible. Ways that are too steep
+    for their road class (limit) are measured against that limit and get no
+    value if even the straight line exceeds it.
+    """
+    plausible = interp is not None and (
+        interp["gradient_wh"] <= limit if limit is not None else abs(interp["grade_wh_net"]) <= max_grade
+    )
+    if plausible and (own is None or interp["gradient_wh"] < own["gradient_wh"]):
+        return "interp"
+    if limit is not None and own is not None:
+        return "none"
+    return "own"
 
 
 def masked_intervals(s: np.ndarray, w: np.ndarray, step: float, length: float) -> str | None:
@@ -1229,6 +1278,9 @@ def compute_variants(
                 steep.append((abs(float(m["net"])), rec.osm_id, profiles[k].length))
             if m is not None and rec.decoupled and abs(m["net"]) > max_structure_grade:
                 m = None  # wie bei der Hauptvariante: lieber kein Wert als eine erfundene Steigung
+            limit = stats.get("class_max_grade")
+            if m is not None and limit is not None and m["gradient"] > limit:
+                m = None  # too steep for its road class even in this method: no value, as in the main method
             stats.setdefault("variants", {})[v.name] = m
             n_ok += m is not None
         lines.append(f"Variante {v.name}: {n_ok:,} Ways mit Wert ({time.perf_counter() - t1:.1f} s{extra}).")
@@ -1260,8 +1312,10 @@ def write_diagnose(path: Path, diagnose: dict, node_lo, node_hi, node_count, rec
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8") as fh:
         json.dump({"version": 1, **diagnose}, fh, ensure_ascii=False)
-    log.info("OSM-Prüfung: %d Kreuzungen ohne Knoten, %d Höhensprünge ab 1 m, %d zu steile Bauwerke → %s",
-             len(diagnose["kreuzungen"]), len(diagnose["hoehenspruenge"]), len(diagnose["bauwerke_zu_steil"]), path)
+    log.info("OSM-Prüfung: %d Kreuzungen ohne Knoten, %d Höhensprünge ab 1 m, %d zu steile Bauwerke, "
+             "%d Wege zu steil für ihre Straßenklasse → %s",
+             len(diagnose["kreuzungen"]), len(diagnose["hoehenspruenge"]), len(diagnose["bauwerke_zu_steil"]),
+             len(diagnose["zu_steil_fuer_klasse"]), path)
 
 
 def default_workers() -> int:
@@ -1350,6 +1404,16 @@ def main() -> None:
                         help="dasselbe für Zufahrten mit layer > 0 (Default 120, 0 = aus)")
     parser.add_argument("--wh-structure-max-grade-pct", type=float, default=DEFAULT_STRUCTURE_MAX_GRADE * 100,
                         help="Interpolierte Brücken/Zufahrten steiler als dies verwerfen (Default 10)")
+    parser.add_argument("--wh-class-max-grade",
+                        default=",".join(f"{name}={limit * 100:g}" for name, limit in DEFAULT_CLASS_MAX_GRADE),
+                        help="Plausible maximum gradient per highway class in %% for short ways (links use their "
+                             "base class); steeper ways run straight between their neighbours, else no value "
+                             "(empty = off)")
+    parser.add_argument("--wh-class-check-max-len-m", type=float, default=DEFAULT_CLASS_CHECK_MAX_LEN_M,
+                        help="Plausibility by road class only for ways shorter than this (Default 100)")
+    parser.add_argument("--wh-bridge-uncert-max-pct", type=float, default=DEFAULT_BRIDGE_UNCERT_MAX * 100,
+                        help="Short ways at a bridge with at least this uncertainty run straight between their "
+                             "neighbours (Default 2.5)")
     parser.add_argument("--wh-anchor-gain", type=float, default=DEFAULT_ANCHOR_GAIN,
                         help="Netzkontext: Ankergewicht = gain × stützende Samples (Default 2)")
     parser.add_argument("--uncert-lateral-m", type=float, default=DEFAULT_UNCERT_LATERAL_M,
@@ -1408,6 +1472,9 @@ def main() -> None:
         approach_max_len_m=args.wh_approach_max_len_m,
         approach_layer_max_len_m=args.wh_approach_layer_max_len_m,
         structure_max_grade=args.wh_structure_max_grade_pct / 100.0,
+        class_max_grade=parse_class_max_grade(args.wh_class_max_grade),
+        class_check_max_len_m=args.wh_class_check_max_len_m,
+        bridge_uncert_max=args.wh_bridge_uncert_max_pct / 100.0,
         uncert_lateral_m=args.uncert_lateral_m,
         uncert_dem_sigma_m=args.uncert_dem_sigma_m,
     )
@@ -1507,7 +1574,7 @@ def main() -> None:
             road_xy or [], [records[i].node_ids for i in normal_idx],
             [records[i].layer for i in normal_idx], [records[i].highway for i in normal_idx],
         )
-        diagnose = {"kreuzungen": [], "hoehenspruenge": [], "bauwerke_zu_steil": []}
+        diagnose = {"kreuzungen": [], "hoehenspruenge": [], "bauwerke_zu_steil": [], "zu_steil_fuer_klasse": []}
         to_wgs84 = Transformer.from_crs(args.target_crs, "EPSG:4326", always_xy=True)
         for ka, kb, x, y in crossings:
             ra, rb = records[normal_idx[ka]], records[normal_idx[kb]]
@@ -1550,6 +1617,7 @@ def main() -> None:
             mask_last=float(end_mask[k, 1]),
             query_idx=[i for i, n in enumerate(rec.node_ids.tolist()) if n in query_nodes],
             under=under_by_k[k].intervals if k in under_by_k else (),
+            highway=rec.highway,
         )
 
     def task_chunks(size: int):
@@ -1719,17 +1787,15 @@ def main() -> None:
                     if stats.get("underpass_m") is not None and stats["wh"] is None:
                         h0, h1 = elev.get(int(rec.node_ids[0])), elev.get(int(rec.node_ids[-1]))
                         under_ends[2 if h0 is None or h1 is None else (1 if abs(h1 - h0) < 1e-6 else 0)] += 1
+                reasons: dict[str, list[int]] = defaultdict(lambda: [0, 0, 0])  # Ways, interpoliert, ohne Wert
                 for rec, stats, is_adjacent in approaches:
                     interp = decoupled_stats(rec, to_metric, elev, vertex_set, args.min_length_m)
                     own = stats["wh"]
-                    # Das Bauwerk verfälscht das DEM immer Richtung "steiler" (Senke
-                    # unter der Brücke). Die Interpolation zählt daher nur, wenn sie
-                    # die Zufahrt flacher macht und plausibel ist.
-                    if (
-                        interp["wh"] is not None
-                        and abs(interp["wh"]["grade_wh_net"]) <= max_grade
-                        and (own is None or interp["wh"]["gradient_wh"] < own["gradient_wh"])
-                    ):
+                    limit = stats.get("class_max_grade")
+                    tally = reasons[stats.get("approach_reason", "Zufahrt")]
+                    tally[0] += 1
+                    choice = approach_choice(own, interp["wh"], limit, max_grade)
+                    if choice == "interp":
                         stats["wh"] = interp["wh"]
                         stats["anchored"] = True
                         # ganz aus der Interpolation: nichts vom eigenen DGM-Profil zählt
@@ -1738,10 +1804,31 @@ def main() -> None:
                         # Profil – dessen Unsicherheit sagt darüber nichts aus.
                         stats["uncert"] = None
                         n_app += 1
+                        tally[1] += 1
+                    elif choice == "none":
+                        # Too steep for its road class even between its neighbours
+                        # (e.g. a link between two levels of an interchange): no value
+                        # rather than an impossible slope; listed in the OSM check.
+                        if diagnose is not None:
+                            mid = rec.coords[len(rec.coords) // 2]
+                            diagnose["zu_steil_fuer_klasse"].append({
+                                "way": rec.osm_id, "pct": round(own["gradient_wh"] * 100.0, 1),
+                                "interp_pct": (round(interp["wh"]["gradient_wh"] * 100.0, 1)
+                                               if interp["wh"] is not None else None),
+                                "limit_pct": round(limit * 100.0, 1),
+                                "length_m": round(stats["length_m"], 1), "highway": rec.highway,
+                                "lon": round(float(mid[0]), 7), "lat": round(float(mid[1]), 7),
+                            })
+                        stats["wh"] = None
+                        stats["uncert"] = None
+                        tally[2] += 1
                     # Zufahrten hängen an einer Brücke; Wege unter einer Brücke nicht unbedingt
                     emit(rec, stats, is_adjacent)
                 log.info("Brücken/Tunnel/überdeckt: %d Ways, %d davon interpoliert (%d unplausibel verworfen); "
                          "Zufahrten: %d von %d interpoliert.", len(deferred), n_ok, n_implausible, n_app, len(approaches))
+                log.info("Zwischen den Nachbarn statt aus dem eigenen Profil: %s.", "; ".join(
+                    f"{reason} {n:,} (interpoliert {i:,}, ohne Wert {d:,})"
+                    for reason, (n, i, d) in sorted(reasons.items())) or "keine")
                 if sum(under_ends):
                     log.info("Unterführungen: %d Ways ganz unter einer Brücke; zwischen zwei Höhen interpoliert: %d, "
                              "nur eine Höhe (flach): %d, ohne Höhe: %d.", sum(under_ends), *under_ends)

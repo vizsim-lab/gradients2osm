@@ -17,7 +17,7 @@ Die Webkarte liegt in `viz/`: MapLibre GL JS mit PMTiles, ohne Build-Schritt. On
 - **Analyse** (Akkordeon oben im Panel) zum Aufspüren systematischer Fehler:
   - *Steilste kurze:* die 15 steilsten kurzen Wege in der gewählten Kenngröße, mit Fehlerbildern als Filter (unter Bahnbrücke, unter anderer Brücke, an Brücke/Tunnel, unsicher, verankert …).
   - *Größte Abweichung:* wo zwei Kenngrößen oder Varianten am weitesten auseinanderliegen.
-  - *OSM-Prüfung:* Kreuzungen ohne Knoten, Höhensprünge, zu steile Bauwerke, mit Link auf openstreetmap.org.
+  - *OSM-Prüfung:* Kreuzungen ohne Knoten, Höhensprünge, zu steile Bauwerke und kurze Wege, die für ihre Straßenklasse zu steil wären, mit Link auf openstreetmap.org.
   - Bereich *Kartenausschnitt* oder *ganze Region* (wenn neben den Kacheln eine `<name>.analyse.json` liegt). Ein Klick zoomt hin und pinnt den Weg; ‹ › gehen durch die Liste.
   - Im Ausschnitt folgt die Liste der Karte, bis ein Eintrag angeklickt wird; ↻ holt den aktuellen Ausschnitt. Unter Zoom 13 fehlen kleinere Straßen in den Kacheln.
 - **Handy:** Das Panel ist ein Bottom-Sheet; Legende, Filter und Variante klappen hinter einem Knopf auf, die Kartenauswahl sitzt oben links.

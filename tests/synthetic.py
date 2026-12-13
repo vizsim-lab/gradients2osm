@@ -297,6 +297,55 @@ def make_pbf_uncert(path: Path) -> dict[str, int]:
     return {"wall": 201, "control": 202, "long": 203}
 
 
+def make_pbf_plausi(path: Path) -> dict[str, int]:
+    """
+    Short ways that are too steep for their road class, at the trough (e):
+    - a 20-m primary_link from the trough floor up through the north wall to the
+      ground, between a road on the floor and a road on the ground: even the
+      straight line between them is 30 % → no value;
+    - a primary road across the whole trough without a bridge tag (missing in
+      OSM), between two flat roads on the ground: runs straight between them.
+    """
+    import osmium
+    from osmium.osm import mutable
+
+    nodes: list[tuple[int, float, float]] = []
+    ways: list[tuple[int, list[int], dict]] = []
+    nid = [15000]
+
+    def node(lon, lat):
+        nid[0] += 1
+        nodes.append((nid[0], float(lon), float(lat)))
+        return nid[0]
+
+    dlat = 1.0 / M_PER_DEG_LAT
+    dlon = 1.0 / M_PER_DEG_LON
+    lon_mid = 0.5 * (TROUGH["lon"][0] + TROUGH["lon"][1])
+    north = TROUGH["lat"][1]
+    floor_a, floor_b = node(lon_mid, north - 50 * dlat), node(lon_mid, north - 11 * dlat)
+    ground_a, ground_b = node(lon_mid, north + 9 * dlat), node(lon_mid, north + 70 * dlat)
+    ways.append((401, [floor_a, node(lon_mid, north - 30 * dlat), floor_b], {"highway": "secondary", "name": "Trogboden"}))
+    ways.append((402, [floor_b, node(lon_mid, north - 1 * dlat), ground_a], {"highway": "primary_link", "name": "Rampe"}))
+    ways.append((403, [ground_a, node(lon_mid, north + 40 * dlat), ground_b], {"highway": "secondary", "name": "oben"}))
+    # primary across the trough at mid latitude, west → east, between flat roads on the ground
+    lat_mid = 0.5 * (TROUGH["lat"][0] + TROUGH["lat"][1])
+    west, east = TROUGH["lon"][0] - 12 * dlon, TROUGH["lon"][1] + 12 * dlon
+    w0, w1 = node(west - 120 * dlon, lat_mid), node(west, lat_mid)
+    e0, e1 = node(east, lat_mid), node(east + 120 * dlon, lat_mid)
+    ways.append((404, [w0, node(west - 60 * dlon, lat_mid), w1], {"highway": "primary", "name": "West"}))
+    ways.append((405, [w1, node(lon_mid, lat_mid), e0], {"highway": "primary", "name": "über dem Trog"}))
+    ways.append((406, [e0, node(east + 60 * dlon, lat_mid), e1], {"highway": "primary", "name": "Ost"}))
+
+    if path.exists():
+        path.unlink()
+    with osmium.SimpleWriter(str(path)) as w:
+        for i, lo, la in sorted(nodes):
+            w.add_node(mutable.Node(id=i, location=(lo, la), version=1))
+        for i, refs, tags in ways:
+            w.add_way(mutable.Way(id=i, nodes=refs, tags=tags, version=1))
+    return {"floor": 401, "ramp": 402, "ground": 403, "west": 404, "across": 405, "east": 406}
+
+
 def make_pbf_grid(path: Path, bbox=(13.388, 52.486, 13.402, 52.494), block_m: float = 40.0,
                   node_step_m: float = 15.0, bridge_share: float = 0.03, seed: int = 1) -> int:
     """

@@ -465,6 +465,15 @@ export function setupAnalysisPanel({ map, appState, regions, regionUrls, colorSt
         link: { href: `${OSM}/node/${entry.node}`, title: `Knoten ${entry.node} auf openstreetmap.org` },
       });
     }
+    if (settings.check === 'zu_steil_fuer_klasse') {
+      const between = entry.between == null ? 'Nachbarn ohne Höhe' : `Nachbarn ${formatPct(entry.between)}`;
+      return itemFor(entry, index, {
+        valueText: formatPct(entry.value),
+        valueColor: colorFor(entry.value, colorStops),
+        title: `${highwayLabel(entry.hwA)}${entry.hwA?.endsWith('_link') ? ' (Rampe)' : ''}`,
+        sub: `${Math.round(entry.length)} m · Grenze ${formatPct(entry.limit)} · ${between}`,
+      });
+    }
     const sign = entry.net > 0 ? '+' : '';
     return itemFor(entry, index, {
       valueText: formatPct(entry.value),
