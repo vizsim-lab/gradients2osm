@@ -57,6 +57,7 @@ import json
 import logging
 import math
 import multiprocessing
+import time
 import os
 from collections import defaultdict, deque
 from concurrent.futures import ProcessPoolExecutor
@@ -88,6 +89,8 @@ from network_smoothing import (
     profile_metrics,
     variant_columns,
 )
+from underpasses import DEFAULT_BUFFER_M as DEFAULT_UNDERPASS_BUFFER_M
+from underpasses import Structure, find_underpasses, structure_kind
 from profile_smoothing import (
     DEFAULT_GAIN_HYSTERESIS_M,
     DEFAULT_WH_BRIDGE_BUFFER_M,
@@ -171,6 +174,12 @@ UNCERT_FIELDS = (
     "uncert_lateral_pct",
 )
 
+# Unterführungen (underpasses.py): Art der Brücke darüber und maskierte Länge
+UNDERPASS_FIELDS = (
+    "underpass_kind",
+    "underpass_m",
+)
+
 CSV_HEADER = [
     "osm_id",
     "length_m",
@@ -187,6 +196,7 @@ CSV_HEADER = [
     *WH_FIELDS,
     "is_anchored",
     *UNCERT_FIELDS,
+    *UNDERPASS_FIELDS,
 ]
 
 # OSM-Tags, die als eigene Spalten im Geo-Output auftauchen.
@@ -217,6 +227,7 @@ _FLOAT_COLS = (
     *_LADOT_FIELDS,
     *WH_FIELDS,
     *UNCERT_FIELDS,
+    "underpass_m",
 )
 
 PARQUET_FIELDS: list[tuple[str, pa.DataType]] = [
@@ -227,6 +238,9 @@ PARQUET_FIELDS: list[tuple[str, pa.DataType]] = [
     ("is_bridge_adjacent", pa.bool_()),
     ("is_implausible_grad", pa.bool_()),
     ("is_anchored", pa.bool_()),
+    ("underpass_kind", pa.string()),
+    # Rohhöhen alle ~5 m für kurze Ways (--rohprofil-bis-m), [ ] = nicht verwendet
+    ("rohprofil", pa.string()),
     *[(t, pa.string()) for t in PROMOTED_TAGS],
     ("tags_json", pa.string()),
 ]
@@ -388,35 +402,44 @@ def _wh_block(
     params: WhParams,
     mask_first_m: float,
     mask_last_m: float,
-) -> tuple[dict | None, dict | None, dict | None]:
+    under: tuple = (),
+) -> tuple[dict | None, dict | None, dict | None, dict | None]:
     """
     Whittaker-Profil: gleichmäßig abtasten, Gewichte setzen, glätten.
 
     mask_first_m/mask_last_m: so viele Meter am Anfang/Ende bekommen Gewicht 0
-    (Brückenanschluss). Gibt (Kennzahlen, Rohdaten fürs spätere Verankern,
-    Unsicherheit) zurück.
+    (Brückenanschluss); under: Abschnitte unter Brücken, ebenfalls Gewicht 0.
+    Gibt (Kennzahlen, Rohdaten fürs spätere Verankern, Unsicherheit,
+    Rohhöhen samt Gewichten zur Diagnose) zurück.
     """
     xs_u, ys_u, s_u, step_u, _ = uniform_resample(mx, my, params.spacing_m)
     if step_u <= 0:
-        return None, None, None
+        return None, None, None, None
     ux, uy = to_dem.transform(xs_u, ys_u)
     h_u = dem.sample_points(np.asarray(ux), np.asarray(uy))
-    finite = np.isfinite(h_u)
-    w_u = finite.astype(float)
+    w_keep = np.isfinite(h_u).astype(float)
+    for a, b in under:
+        # unter einer Brücke: das DGM interpoliert dort, die Glättung überbrückt
+        w_keep[(s_u >= a) & (s_u <= b)] = 0.0
+    w_u = w_keep.copy()
     if mask_first_m > 0:
         w_u[s_u <= mask_first_m] = 0.0
     if mask_last_m > 0:
         w_u[s_u >= total_len - mask_last_m] = 0.0
     if np.count_nonzero(w_u) < 2:
-        # Way zu kurz für den Puffer: nur die Endpunkte selbst verwerfen
-        w_u = finite.astype(float)
+        # Way zu kurz für den Brückenpuffer: nur die Endpunkte selbst verwerfen
+        # (was unter einer Brücke liegt, bleibt draußen)
+        w_u = w_keep.copy()
         if mask_first_m > 0:
             w_u[0] = 0.0
         if mask_last_m > 0:
             w_u[-1] = 0.0
+    diag = {"h": h_u, "w": w_u}
+    if np.count_nonzero(w_u) < 2:
+        return None, None, None, diag  # ganz unter einer Brücke: kein eigenes Profil
     m = wh_profile_metrics(h_u, w_u, step_u, total_len, params)
     if m is None:
-        return None, None, None
+        return None, None, None, diag
     raw = {"h": h_u, "w": w_u, "s": s_u, "step": step_u, "x": xs_u, "y": ys_u}
     side = None
     offsets = lateral_offsets(xs_u, ys_u, params.uncert_lateral_m)
@@ -425,7 +448,7 @@ def _wh_block(
         lx, ly = to_dem.transform(offsets[0].ravel(), offsets[1].ravel())
         side = dem.sample_points(np.asarray(lx), np.asarray(ly)).reshape(2, -1)
     uncert = grade_uncertainty(h_u, side, w_u, step_u, total_len, m["noise_rms_m"], params)
-    return m, raw, uncert
+    return m, raw, uncert, diag
 
 
 def compute_way_stats(
@@ -445,6 +468,7 @@ def compute_way_stats(
     query_node_idx=(),
     wh_mask_first_m: float | None = None,
     wh_mask_last_m: float | None = None,
+    wh_under: tuple = (),
 ) -> dict:
     """
     Liefert {length_m, gradient_abs_avg, gradient_smooth, gradient_endpoint,
@@ -494,7 +518,9 @@ def compute_way_stats(
         buf = wh_params.bridge_buffer_m
         mask_first = wh_mask_first_m if wh_mask_first_m is not None else (buf if drop_first_height else 0.0)
         mask_last = wh_mask_last_m if wh_mask_last_m is not None else (buf if drop_last_height else 0.0)
-        wh, raw, uncert = _wh_block(mx, my, total_len, dem, to_dem, wh_params, mask_first, mask_last)
+        wh, raw, uncert, result["diag"] = _wh_block(
+            mx, my, total_len, dem, to_dem, wh_params, mask_first, mask_last, wh_under
+        )
         if wh is not None:
             result["wh_raw"] = raw
             if len(query_node_idx):
@@ -637,34 +663,55 @@ class WayCounter(osmium.SimpleHandler):
 
 
 class WayCollector(osmium.SimpleHandler):
-    """Zweiter PBF-Pass: Geometrien (und optional Tags) einsammeln."""
+    """
+    Zweiter PBF-Pass: Geometrien (und optional Tags) einsammeln. Außerdem alle
+    Brücken (bridge=* an Bahn, Straße, Weg …) und man_made=bridge-Flächen für
+    die Erkennung von Unterführungen (underpasses.py).
+    """
 
-    def __init__(self, progress: tqdm, collect_tags: bool) -> None:
+    def __init__(self, progress: tqdm, collect_tags: bool, collect_structures: bool = True) -> None:
         super().__init__()
         self.progress = progress
         self.collect_tags = collect_tags
+        self.collect_structures = collect_structures
         self.records: list[WayRecord] = []
+        self.structures: list[Structure] = []
         self.skipped = 0
 
     def way(self, w) -> None:
-        if w.tags.get("highway") not in HIGHWAY_WHITELIST:
+        tags = w.tags
+        relevant = tags.get("highway") in HIGHWAY_WHITELIST
+        is_bridge = tags.get("bridge") not in (None, "no")
+        is_area = tags.get("man_made") == "bridge"
+        structure = self.collect_structures and (is_bridge or is_area)
+        if not relevant and not structure:
             return
         try:
             nodes = [(n.lon, n.lat, n.ref) for n in w.nodes if n.location.valid()]
         except osmium.InvalidLocationError:
-            self.skipped += 1
+            self.skipped += relevant
             return
         if len(nodes) < 2:
-            self.skipped += 1
+            self.skipped += relevant
+            return
+        coords = np.array([(lon, lat) for lon, lat, _ in nodes], dtype=float)
+        node_ids = np.array([ref for _, _, ref in nodes], dtype=np.int64)
+        if structure:
+            closed = len(nodes) >= 4 and nodes[0][2] == nodes[-1][2]
+            area = is_area and not is_bridge and closed
+            if is_bridge or area:
+                layer = parse_layer(tags.get("layer")) if tags.get("layer") else 1
+                self.structures.append(Structure(w.id, structure_kind(tags), coords, node_ids, area=area, layer=layer))
+        if not relevant:
             return
         self.records.append(
             WayRecord(
                 osm_id=w.id,
-                coords=np.array([(lon, lat) for lon, lat, _ in nodes], dtype=float),
-                node_ids=np.array([ref for _, _, ref in nodes], dtype=np.int64),
-                decoupled=is_dem_decoupled(w.tags),
-                tags={k: v for k, v in w.tags} if self.collect_tags else None,
-                layer=parse_layer(w.tags.get("layer")),
+                coords=coords,
+                node_ids=node_ids,
+                decoupled=is_dem_decoupled(tags),
+                tags={k: v for k, v in tags} if self.collect_tags else None,
+                layer=parse_layer(tags.get("layer")),
             )
         )
         self.progress.update(1)
@@ -734,6 +781,9 @@ def build_row(rec: WayRecord, stats: dict, is_bridge_adjacent: bool) -> dict:
         "is_anchored": bool(stats.get("anchored", False)),
         "grade_uncert_pct": pct(uncert.get("grade_uncert")),
         "uncert_lateral_pct": pct(uncert.get("uncert_lateral")),
+        "underpass_kind": stats.get("underpass_kind"),
+        "underpass_m": stats.get("underpass_m"),
+        "rohprofil": stats.get("rohprofil"),
     }
     for name, m in (stats.get("variants") or {}).items():
         for field, key, scale, digits in (("gradient_pct", "gradient", 100.0, 2), ("net_pct", "net", 100.0, 2),
@@ -763,11 +813,13 @@ def csv_cells(row: dict) -> list:
         ]
     new = [fmt(row[f], 2 if f == "noise_rms_m" else 1) for f in WH_FIELDS]
     uncert = [fmt(row[f], 1) for f in UNCERT_FIELDS]
-    extra = [fmt(row[k], 2) for k in row if k not in _CSV_BASE_KEYS]
-    return [row["osm_id"], *old, *new, int(row["is_anchored"]), *uncert, *extra]
+    under = [row.get("underpass_kind") or "", fmt(row.get("underpass_m"), 1)]
+    extra = [fmt(row[k], 2) for k in row if k not in _CSV_BASE_KEYS and k not in _CSV_SKIP]
+    return [row["osm_id"], *old, *new, int(row["is_anchored"]), *uncert, *under, *extra]
 
 
 _CSV_BASE_KEYS = frozenset(CSV_HEADER)
+_CSV_SKIP = frozenset({"rohprofil"})
 
 
 def parquet_row(row: dict, tags: dict | None) -> dict:
@@ -883,6 +935,7 @@ class CalcSettings:
     steep_flag_pct: float
     wh: WhParams
     keep_profiles: bool = False  # Rohprofile aller Ways zurückgeben (für --varianten)
+    rohprofil_max_m: float = 0.0  # Rohhöhen kurzer Ways als Text ausgeben (Diagnose)
 
 
 class CalcContext:
@@ -920,6 +973,12 @@ class WayTask:
     mask_first: float
     mask_last: float
     query_idx: list[int]
+    under: tuple = ()  # Abschnitte unter Brücken (underpasses.py)
+
+
+# Liegt mindestens dieser Anteil eines Ways unter einer Brücke, wird er wie eine
+# Brückenzufahrt zwischen den Nachbarn interpoliert statt aus dem Rest-Profil
+UNDER_APPROACH_SHARE = 0.5
 
 
 def classify_way(stats: dict, task: WayTask, wh: WhParams) -> tuple[str, bool]:
@@ -929,6 +988,14 @@ def classify_way(stats: dict, task: WayTask, wh: WhParams) -> tuple[str, bool]:
     """
     is_adjacent = task.drop_first or task.drop_last or task.mask_first > 0 or task.mask_last > 0
     length = stats["length_m"]
+    if task.under:
+        masked = sum(max(0.0, min(b, length) - max(a, 0.0)) for a, b in task.under)
+        if stats["wh"] is None or masked >= UNDER_APPROACH_SHARE * length:
+            # (fast) ganz unter einer Brücke: Das wenige eigene Profil trägt nicht,
+            # wie ein Bauwerk zwischen den Nachbarn interpolieren. Auch Stückchen
+            # unter der Mindestlänge: Sie verbinden die Kette, einen eigenen Wert
+            # bekommen sie wie sonst erst ab der Mindestlänge.
+            return "approach", is_adjacent
     if is_adjacent and (
         length < wh.approach_max_len_m
         or (task.layer > 0 and length < wh.approach_layer_max_len_m)
@@ -958,8 +1025,15 @@ def pass_a_chunk(tasks: list[WayTask]) -> tuple[list[tuple[str, bool, dict]], di
             query_node_idx=t.query_idx,
             wh_mask_first_m=t.mask_first,
             wh_mask_last_m=t.mask_last,
+            wh_under=t.under,
         )
         kind, is_adjacent = classify_way(stats, t, s.wh)
+        diag = stats.pop("diag", None)
+        if s.rohprofil_max_m > 0 and diag is not None and stats["length_m"] < s.rohprofil_max_m:
+            stats["rohprofil"] = " ".join(
+                (f"{h:.1f}" if w > 0 else f"[{h:.1f}]") if np.isfinite(h) else "–"
+                for h, w in zip(diag["h"], diag["w"])
+            )
         if s.keep_profiles:
             stats["profile"] = stats["wh_raw"]
         if kind != "short":
@@ -1151,6 +1225,12 @@ def main() -> None:
                         help="Zoomstufe für PMTiles-Höhenquellen (Default 14 ≈ 3 m Pixel, 12,5 cm Höhenraster)")
     parser.add_argument("--dem-cache-tiles", type=int, default=DEFAULT_TILE_CACHE,
                         help="Anzahl dekodierter DEM-Kacheln im Speicher, pro Prozess (je ~1 MiB, Default 768)")
+    parser.add_argument("--unterfuehrungen", choices=("an", "aus"), default="an",
+                        help="Straßen unter Brücken erkennen und dort das DGM nicht verwenden (Default an)")
+    parser.add_argument("--unterfuehrung-puffer-m", type=float, default=DEFAULT_UNDERPASS_BUFFER_M,
+                        help="Unterführungen: zusätzlich so viele Meter vor und hinter dem Brückendeck maskieren (Default 5)")
+    parser.add_argument("--rohprofil-bis-m", type=float, default=0.0,
+                        help="Diagnose: Rohhöhen für Ways kürzer als dies in die Spalte rohprofil (GeoParquet) schreiben")
     parser.add_argument("--varianten", default="",
                         help=("Zusätzliche Glättungs-Varianten zum Vergleich, kommagetrennt: netz15, netz30, "
                               "netz15_ohne_trend, netz15_sigma300, trend25, valhalla, roh (siehe network_smoothing.py)"))
@@ -1274,6 +1354,7 @@ def main() -> None:
         steep_flag_pct=args.steep_flag_threshold,
         wh=wh_params,
         keep_profiles=bool(variants),
+        rohprofil_max_m=args.rohprofil_bis_m,
     )
     workers = args.workers if args.workers > 0 else default_workers()
 
@@ -1282,7 +1363,7 @@ def main() -> None:
     collect_tags = args.out_parquet is not None or args.out_fgb is not None
     log.info("Lese Geometrien aus %s ...", args.pbf)
     with tqdm(total=total_ways, desc="Lesen", unit=" ways") as progress:
-        collector = WayCollector(progress, collect_tags)
+        collector = WayCollector(progress, collect_tags, collect_structures=args.unterfuehrungen == "an")
         collector.apply_file(str(args.pbf), locations=True)
     records = collector.records
     order = spatial_order(records)
@@ -1337,6 +1418,32 @@ def main() -> None:
         d, _ = struct_tree.query(np.column_stack([ex, ey]))
         end_mask = np.maximum(0.0, buf - np.asarray(d, dtype=float).reshape(-1, 2))
 
+    # Unterführungen: Straßen unter Brücken (Bahn, Straße, Weg …)
+    under_by_k = {}
+    if args.unterfuehrungen == "an" and collector.structures and normal_idx:
+        t_u = time.perf_counter()
+
+        def metric(coord_list):
+            allc = np.concatenate(coord_list)
+            ux, uy = to_metric.transform(allc[:, 0], allc[:, 1])
+            xy = np.column_stack([ux, uy])
+            return np.split(xy, np.cumsum([len(c) for c in coord_list])[:-1])
+
+        under_by_k = find_underpasses(
+            metric([records[i].coords for i in normal_idx]),
+            [records[i].node_ids for i in normal_idx],
+            collector.structures,
+            metric([st.coords for st in collector.structures]),
+            args.unterfuehrung_puffer_m,
+            road_layers=[records[i].layer for i in normal_idx],
+        )
+        kinds = defaultdict(int)
+        for u in under_by_k.values():
+            kinds[u.kind or "Nachbar"] += 1
+        log.info("Unterführungen: %d Ways unter Brücken (%s), %d Brücken und Brückenflächen gelesen (%.1f s).",
+                 len(under_by_k), ", ".join(f"{k} {v}" for k, v in sorted(kinds.items())) or "keine",
+                 len(collector.structures), time.perf_counter() - t_u)
+
     def way_task(k: int) -> WayTask:
         rec = records[normal_idx[k]]
         return WayTask(
@@ -1347,6 +1454,7 @@ def main() -> None:
             mask_first=float(end_mask[k, 0]),
             mask_last=float(end_mask[k, 1]),
             query_idx=[i for i, n in enumerate(rec.node_ids.tolist()) if n in query_nodes],
+            under=under_by_k[k].intervals if k in under_by_k else (),
         )
 
     def task_chunks(size: int):
@@ -1403,6 +1511,10 @@ def main() -> None:
                         dem_stats[key] += value
                     for kind, is_adjacent, stats in results:
                         rec = records[normal_idx[pos]]
+                        u = under_by_k.get(pos)
+                        if u is not None:
+                            stats["underpass_kind"] = u.kind or None  # leer: nur Nachbar am Fußabdruck
+                            stats["underpass_m"] = round(u.length_m, 1)
                         pos += 1
                         if kind == "approach":
                             # Kurze bzw. aufgeständerte Zufahrt einer Brücke/eines Tunnels:
@@ -1485,6 +1597,13 @@ def main() -> None:
                     n_ok += stats["wh"] is not None
                     emit(rec, stats, False)
                 n_app = 0
+                # Diagnose: Ways ganz unter einer Brücke – zwischen zwei Höhen interpoliert,
+                # nur an einer Höhe hängend (dann flach) oder ganz ohne?
+                under_ends = [0, 0, 0]
+                for rec, stats in approaches:
+                    if stats.get("underpass_m") is not None and stats["wh"] is None:
+                        h0, h1 = elev.get(int(rec.node_ids[0])), elev.get(int(rec.node_ids[-1]))
+                        under_ends[2 if h0 is None or h1 is None else (1 if abs(h1 - h0) < 1e-6 else 0)] += 1
                 for rec, stats in approaches:
                     interp = decoupled_stats(rec, to_metric, elev, vertex_set, args.min_length_m)
                     own = stats["wh"]
@@ -1505,6 +1624,9 @@ def main() -> None:
                     emit(rec, stats, True)
                 log.info("Brücken/Tunnel/überdeckt: %d Ways, %d davon interpoliert (%d unplausibel verworfen); "
                          "Zufahrten: %d von %d interpoliert.", len(deferred), n_ok, n_implausible, n_app, len(approaches))
+                if sum(under_ends):
+                    log.info("Unterführungen: %d Ways ganz unter einer Brücke; zwischen zwei Höhen interpoliert: %d, "
+                             "nur eine Höhe (flach): %d, ohne Höhe: %d.", sum(under_ends), *under_ends)
 
             if variants:
                 for line in compute_variants(pending, variants, to_metric, dem, args.target_crs, shared_nodes,

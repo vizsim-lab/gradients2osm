@@ -10,7 +10,7 @@ Neben den drei klassischen Metriken gibt es eine **robuste Whittaker-Variante**:
 uv sync
 
 # Berlin mit Mapterhorn z14 (liest nur die nötigen Kacheln per Range-Request)
-osmium tags-filter input/berlin-latest.osm.pbf w/highway -o input/berlin-highways.osm.pbf
+osmium tags-filter input/berlin-latest.osm.pbf w/highway w/bridge w/man_made=bridge -o input/berlin-highways.osm.pbf
 uv run python way_gradients.py \
     --pbf input/berlin-highways.osm.pbf \
     --dem mapterhorn --dem-zoom 14 \
@@ -50,6 +50,8 @@ Das Tool schreibt immer eine CSV mit den Höhenmetriken und kann zusätzlich Geo
 | `noise_rms_m` | Streuung des Roh-Profils um die Glättung – Hinweis auf DEM-Rauschen oder Fehllage der Geometrie. |
 | `is_anchored` | `1`, wenn ein kurzer Way an den Höhen seiner Nachbarn verankert oder als Brückenzufahrt interpoliert wurde (siehe Netzkontext). |
 | `grade_uncert_pct` | **Unsicherheit** der robusten Steigung in Prozentpunkten (±): Querempfindlichkeit, Profilstreuung und Länge (siehe Methodik). Leer bei interpolierten Brücken und Zufahrten. |
+| `underpass_kind` | Der Way führt unter einer Brücke hindurch: `Bahn`, `Straße`, `Weg` oder `sonstige` (siehe Unterführungen). Leer, wenn er nur am Fußabdruck einer Brücke endet. |
+| `underpass_m` | So viele Meter des Ways liegen unter einer Brücke (samt Puffer) und zählen nicht für die robuste Steigung. |
 | `uncert_lateral_pct` | Anteil der Querempfindlichkeit an `grade_uncert_pct` (nur zur Diagnose, nicht in den Kacheln). |
 
 ### Welche Spalte für was?
@@ -62,7 +64,7 @@ Das Tool schreibt immer eine CSV mit den Höhenmetriken und kann zusätzlich Geo
 | Vergleich mit alten Auswertungen | `gradient_smooth_pct` / `gradient_abs_avg_pct` |
 | Datenqualität prüfen | `grade_uncert_pct`, `noise_rms_m` |
 
-`compare_variants.py` vergleicht die Metriken über mehrere Runs (DEM, Zoom, Glättung) und gegen OSM-`incline`-Tags. `find_outliers.py` listet kurze, steile Ways mit OSM-Links und Kategorien (Brückennähe, service-Art, layer …).
+`compare_variants.py` vergleicht die Metriken über mehrere Runs (DEM, Zoom, Glättung) und gegen OSM-`incline`-Tags. `find_outliers.py` listet kurze, steile Ways mit OSM-Links und Kategorien (Brückennähe, unter einer Brücke, service-Art, layer …); mit `--rohprofil-bis-m` gerechnet zeigt er die Rohhöhen aus dem DGM als Mini-Diagramm.
 
 ### Gates und Sonderfälle
 
@@ -95,7 +97,7 @@ Allein die Rundung erzeugt auf z13 bei 10 m Abstand rund 1 % Steigungsrauschen, 
 
 | Flag | Default | Beschreibung |
 | --- | --- | --- |
-| `--pbf` | *required* | Eingabe-OSM-PBF (vorher mit `osmium tags-filter … w/highway` filtern). |
+| `--pbf` | *required* | Eingabe-OSM-PBF (vorher mit `osmium tags-filter … w/highway w/bridge w/man_made=bridge` filtern; die Brücken braucht die Erkennung von Unterführungen). |
 | `--dem` | *required* | Höhenquelle, siehe oben. |
 | `--dem-zoom` | `14` | Zoomstufe für PMTiles-Quellen. |
 | `--dem-cache-tiles` | `768` | Dekodierte DEM-Kacheln im Speicher, pro Prozess (je ~1 MiB). |
@@ -125,6 +127,9 @@ Allein die Rundung erzeugt auf z13 bei 10 m Abstand rund 1 % Steigungsrauschen, 
 | `--wh-structure-max-grade-pct` | `10` | Interpolierte Brücken/Zufahrten steiler als dies gelten als unplausibel: Brücken bekommen keinen Wert, Zufahrten behalten ihr eigenes Profil. |
 | `--uncert-lateral-m` | `3` | Unsicherheit: Profile so weit links und rechts parallel versetzt abtasten (`0` = nur Länge und Streuung). |
 | `--uncert-dem-sigma-m` | `0.1` | Unsicherheit: Grundgenauigkeit des DGM zwischen nahen Punkten in Metern. |
+| `--unterfuehrungen` | `an` | Straßen unter Brücken erkennen und das Stück unter dem Deck aus dem Profil nehmen (`aus` = wie bisher). |
+| `--unterfuehrung-puffer-m` | `5` | Unterführungen: so viele Meter vor und hinter dem Brückendeck zusätzlich ignorieren (Widerlager, Dammschultern). |
+| `--rohprofil-bis-m` | `0` | Diagnose: für Ways kürzer als dies die Rohhöhen aus dem DGM in die GeoParquet-Spalte `rohprofil` schreiben (`[ ]` = nicht verwendet). |
 
 ## Methodik
 
@@ -158,6 +163,16 @@ Der Brückenpuffer greift außerdem nach Abstand: Endet ein Way 6 m vor einem Br
 
 Kurze Zufahrten (unter `--wh-approach-max-len-m`, mit `layer` > 0 unter `--wh-approach-layer-max-len-m`), die an einer Brücke oder einem Tunnel enden, behandelt die Pipeline wie das Bauwerk selbst: Ihre Knoten werden zusammen mit der Brücke zwischen verlässlichen Kreuzungen interpoliert. Das fängt den häufigsten Fall im Berliner Benchmark ab, nämlich Brückenenden, die in OSM ein paar Meter neben dem Widerlager liegen. Weil ein Bauwerk das DEM immer Richtung „steiler“ verfälscht (Senke unter der Brücke), zählt die Interpolation bei Zufahrten nur, wenn sie flacher ausfällt als das eigene Profil und unter `--wh-structure-max-grade-pct` bleibt.
 
+### Unterführungen
+
+Unter einer Brücke hat das DGM keine Bodenpunkte und interpoliert zwischen dem, was ringsum liegt, an Bahndämmen auch zwischen den Dammschultern. Entlang der Straße darunter entsteht ein Buckel, den es nicht gibt. Im Berliner Benchmark standen deshalb kurze Ways unter Eisenbahnbrücken ganz oben unter den steilsten Kandidaten.
+
+Erkannt wird eine Unterführung daran, dass eine Brücke (`bridge=*` an Bahn, Straße, Weg, Kanal …) die Straße kreuzt, ohne einen Knoten mit ihr zu teilen. Nicht gezählt werden Straßen mit höherem `layer` als die Brücke und Brücken, die nur mit einem freien Ende auf der Straße liegen. Das Stück unter dem Deck bekommt Gewicht 0, dazu `--unterfuehrung-puffer-m` davor und dahinter; die Glättung überbrückt die Lücke aus den Höhen davor und dahinter. Die Breite des Decks kommt aus einer `man_made=bridge`-Fläche, wenn es eine gibt, sonst aus einer typischen halben Breite (Bahn 7 m, Straße 8 m, Weg 2,5 m) geteilt durch den Sinus des Kreuzungswinkels. Ways, die im Fußabdruck enden (OSM teilt Straßen oft genau an der Brücke), werden dort ebenfalls maskiert. Liegt ein Way zur Hälfte oder mehr unter dem Deck, wird er wie eine Brücke zwischen seinen Nachbarn interpoliert; hängt er nur auf einer Seite an einer bekannten Höhe (etwa eine Sackgasse unter einem Viadukt), bleibt er flach.
+
+Echte Senken (tiefergelegte Durchfahrten) bleiben dabei erhalten, soweit ihre Rampen vor und hinter der Brücke liegen; nur der Boden der Senke unter dem Deck fehlt. Im synthetischen Testgebiet sinkt der Fehler (p95) auf Ways bis 30 m vor und hinter Bahnbrücken von 3,4 auf 1,9 Prozentpunkte (z14). In Berlin betrifft die Erkennung 2.775 Ways (501 unter Bahnbrücken); die Zahl kurzer Ways mit ≥ 6 % sinkt von 95 auf 78, und unter den 15 steilsten steht keine Unterführung mehr (vorher 8). Die Rohprofile zeigen dort Buckel von 3 bis 8 m im DGM.
+
+Für die Pipeline braucht das PBF neben den Straßen auch die Brücken: `osmium tags-filter … w/highway w/bridge w/man_made=bridge`.
+
 ### Unsicherheit
 
 Nicht jede Steigung ist gleich belastbar. `grade_uncert_pct` schätzt, um wie viele Prozentpunkte der robuste Wert danebenliegen kann, und setzt sich aus zwei Teilen zusammen:
@@ -182,7 +197,7 @@ Welche Glättung die echten Steigungen am besten trifft, ist offen. `--varianten
 Für die Varianten hält der Lauf alle Profile im Speicher und schreibt erst am Schluss; gedacht ist das für Vergleiche an einzelnen Städten, nicht für ganz Deutschland.
 
 Bewertet wird zweimal:
-- **`synthetic_benchmark.py`:** eine Kleinstadt mit bekannter Wahrheit: Hügel, Flusstal mit Brücken (Enden in OSM bis 3 m daneben), Trog mit Wänden, Dämme mit echten kurzen Rampen, Gräben, Fehler im DGM, versetzte OSM-Geometrie (σ 1,8 m). Der Bericht zeigt je Verfahren den Fehler gegen die Wahrheit, getrennt nach flachen, steilen und kurzen Ways, Brücken und der Netto-Steigung.
+- **`synthetic_benchmark.py`:** eine Kleinstadt mit bekannter Wahrheit: Hügel, Flusstal mit Brücken (Enden in OSM bis 3 m daneben), Trog mit Wänden, Dämme mit echten kurzen Rampen, ein Bahndamm mit Durchfahrten (teils echte Senken, im DGM ein Buckel unter jedem Brückendeck), Gräben, Fehler im DGM, versetzte OSM-Geometrie (σ 1,8 m). Der Bericht zeigt je Verfahren den Fehler gegen die Wahrheit, getrennt nach flachen, steilen und kurzen Ways, Brücken und der Netto-Steigung.
 - **Berlin-Benchmark:** `compare_variants.py --rangliste` mit Rauschboden, kurzen steilen Ways, OSM-`incline`, Anstieg je km, steilen Brücken und Stabilität über z13/z14/z15.
 
 ### Brücken, Tunnel, überdeckte Strecken

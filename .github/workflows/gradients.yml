@@ -101,7 +101,9 @@ jobs:
           # Geofabrik legt jede Region in einen eigenen Ordner: …/germany/berlin/berlin-latest.osm.pbf
           G="${{ matrix.geofabrik }}"
           pipeline/fetch.sh "https://download.geofabrik.de/${G}/${G##*/}-latest.osm.pbf" input/region.osm.pbf
-          osmium tags-filter input/region.osm.pbf w/highway -o input/highways.osm.pbf --overwrite
+          # Straßen plus alle Brücken (Bahn, Wege, Flächen): für die Erkennung von Unterführungen
+          osmium tags-filter input/region.osm.pbf w/highway w/bridge w/man_made=bridge \
+            -o input/highways.osm.pbf --overwrite
           rm input/region.osm.pbf
 
       - name: Höhendaten (Mapterhorn-Ausschnitt)

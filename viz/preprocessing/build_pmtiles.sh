@@ -44,7 +44,9 @@ BASENAME="${2:-$(basename "${INPUT%.*}")}"
 PMTILES="$OUT_DIR/$BASENAME$SUFFIX"
 
 # Glättungs-Varianten (way_gradients.py --varianten): nur die mittlere Steigung
-# kommt in die Kacheln, Netto/Max/Auf/Ab bleiben im GeoParquet.
+# kommt in die Kacheln, Netto/Max/Auf/Ab bleiben im GeoParquet. Ebenso nur im
+# GeoParquet: die Diagnose-Spalten rohprofil und underpass_m (die Brückenart
+# underpass_kind kommt in die Kacheln).
 EXTRA_X=()
 if [[ "$INPUT" == *.parquet ]]; then
   while IFS= read -r col; do
@@ -53,7 +55,8 @@ if [[ "$INPUT" == *.parquet ]]; then
 import re, sys
 import pyarrow.parquet as pq
 for name in pq.read_schema(sys.argv[1]).names:
-    if re.fullmatch(r"(netz|trend|valhalla|roh)\w*_(net_pct|max_pct|gain_m|loss_m)", name):
+    if re.fullmatch(r"(netz|trend|valhalla|roh)\w*_(net_pct|max_pct|gain_m|loss_m)", name) \
+            or name in ("rohprofil", "underpass_m"):
         print(name)
 PY
   )

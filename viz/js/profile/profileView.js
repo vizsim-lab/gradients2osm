@@ -1,6 +1,14 @@
 import { renderHeightgraph } from './heightgraph.js';
 import { GRADIENT_METRICS, UNCERTAIN_MIN_PCT } from '../state/appState.js';
 
+// underpass_kind aus way_gradients.py (Brücke über dem Way)
+const UNDERPASS_LABELS = {
+  Bahn: 'Bahnbrücke',
+  'Straße': 'Straßenbrücke',
+  Weg: 'Fuß-/Radwegbrücke',
+  sonstige: 'Brücke',
+};
+
 const HIGHWAY_LABELS = {
   motorway: 'Autobahn',
   trunk: 'Schnellstraße',
@@ -526,6 +534,12 @@ function renderSegmentMeta(container, props) {
   chips.className = 'segment-chips';
   if (props.is_bridge_or_tunnel) chips.appendChild(makeChip('Brücke/Tunnel'));
   if (props.is_bridge_adjacent) chips.appendChild(makeChip('Brücke benachbart'));
+  if (props.underpass_kind) {
+    const chip = makeChip(`unter ${UNDERPASS_LABELS[props.underpass_kind] ?? 'Brücke'}`);
+    chip.title = 'Unterführung: Das Stück unter dem Brückendeck zählt nicht, '
+      + 'weil das Höhenmodell dort zwischen den Widerlagern interpoliert.';
+    chips.appendChild(chip);
+  }
   if (props.is_implausible_grad) chips.appendChild(makeChip('Steigung unplausibel', 'warn'));
   const uncert = readNumber(props.grade_uncert_pct);
   if (uncert !== null) {
