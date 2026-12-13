@@ -37,6 +37,10 @@ def test_class_limits_and_parsing():
     assert class_max_grade(wh, "residential") is None
     assert parse_class_max_grade("motorway=8, primary=12.5") == (("motorway", 0.08), ("primary", 0.125))
     assert parse_class_max_grade("") == ()
+    # an entry for the exact link class wins over its base class
+    wh = WhParams(class_max_grade=parse_class_max_grade("motorway=8,motorway_link=10"))
+    assert class_max_grade(wh, "motorway_link") == 0.10
+    assert class_max_grade(wh, "motorway") == 0.08
 
 
 @pytest.mark.parametrize("highway,length,grade,expected", [

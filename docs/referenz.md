@@ -103,7 +103,7 @@ Allein die Rundung erzeugt auf z13 bei 10 m Abstand rund 1 % Steigungsrauschen, 
 | `--wh-approach-max-len-m` | `40` | Kürzere Ways an Brücken und Tunneln wie das Bauwerk interpolieren (`0` = aus). |
 | `--wh-approach-layer-max-len-m` | `120` | Dasselbe für Zufahrten mit `layer` > 0. |
 | `--wh-structure-max-grade-pct` | `10` | Interpolierte Bauwerke und Zufahrten steiler als dies gelten als unplausibel: Brücken bekommen keinen Wert, Zufahrten behalten ihr eigenes Profil. |
-| `--wh-class-max-grade` | `motorway=8,trunk=8,primary=12,secondary=12,tertiary=18` | Höchste plausible Steigung je Straßenklasse in % für kurze Ways (Rampen wie ihre Klasse); darüber gerade zwischen den Nachbarn, sonst kein Wert (leer = aus). |
+| `--wh-class-max-grade` | `motorway=8,trunk=8,primary=12,secondary=12,tertiary=18` | Höchste plausible Steigung je Straßenklasse in % für kurze Ways; Rampen (`_link`) wie ihre Klasse, außer sie haben einen eigenen Eintrag (z. B. `motorway_link=10`). Darüber gerade zwischen den Nachbarn, sonst kein Wert (leer = aus). |
 | `--wh-class-check-max-len-m` | `100` | Die Grenze je Straßenklasse gilt für Ways kürzer als dies. |
 | `--wh-bridge-uncert-max-pct` | `2.5` | Kurze Ways an einer Brücke mit mindestens dieser Unsicherheit laufen gerade zwischen ihren Nachbarn, wenn das flacher ist. |
 | `--uncert-lateral-m` | `3` | Unsicherheit: Profile so weit links und rechts versetzt abtasten (`0` = nur Länge und Streuung). |

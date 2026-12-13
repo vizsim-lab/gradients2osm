@@ -88,11 +88,17 @@ class WhParams:
 
 
 def class_max_grade(params: WhParams, highway: str) -> float | None:
-    """Plausible maximum gradient for a highway class (links use their base class), or None."""
-    base = highway[: -len("_link")] if highway.endswith("_link") else highway
-    for name, limit in params.class_max_grade:
-        if name == base:
-            return limit
+    """
+    Plausible maximum gradient for a highway class, or None. An entry for the
+    exact class wins (e.g. motorway_link=10); otherwise links use their base class.
+    """
+    candidates = [highway]
+    if highway.endswith("_link"):
+        candidates.append(highway[: -len("_link")])
+    limits = dict(params.class_max_grade)
+    for name in candidates:
+        if name in limits:
+            return limits[name]
     return None
 
 
