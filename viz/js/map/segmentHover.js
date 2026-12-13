@@ -320,7 +320,8 @@ export function setupSegmentHover({ map, appState, mapterhornClient }) {
     appState.pinFeature({
       osmId,
       regionId,
-      properties: { ...(properties ?? fallback?.properties ?? {}) },
+      // Kachel-Werte bevorzugen: Die Analyse-Datei trägt nur einen Teil der Felder
+      properties: { ...(fallback?.properties ?? properties ?? {}) },
       coordinates,
       reversed: false,
     });

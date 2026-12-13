@@ -83,6 +83,7 @@ setupAnalysisPanel({
   map: mapApi.map,
   appState,
   regions: GRADIENT_REGIONS,
+  regionUrls: mapApi.regionUrls,
   colorStops: GRADIENT_COLOR_STOPS,
   pinWay: segmentApi.pinWay,
 });

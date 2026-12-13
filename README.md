@@ -129,6 +129,7 @@ Allein die Rundung erzeugt auf z13 bei 10 m Abstand rund 1 % Steigungsrauschen, 
 | `--uncert-dem-sigma-m` | `0.1` | Unsicherheit: Grundgenauigkeit des DGM zwischen nahen Punkten in Metern. |
 | `--unterfuehrungen` | `an` | Straßen unter Brücken erkennen und das Stück unter dem Deck aus dem Profil nehmen (`aus` = wie bisher). |
 | `--unterfuehrung-puffer-m` | `5` | Unterführungen: so viele Meter vor und hinter dem Brückendeck zusätzlich ignorieren (Widerlager, Dammschultern). |
+| `--diagnose-json` | — | OSM-Prüfung als JSON schreiben: Kreuzungen ohne gemeinsamen Knoten, Höhensprünge an Knoten, zu steile Brücken/Tunnel (siehe OSM-Prüfung). |
 | `--rohprofil-bis-m` | `0` | Diagnose: für Ways kürzer als dies die Rohhöhen aus dem DGM in die GeoParquet-Spalte `rohprofil` schreiben (`[ ]` = nicht verwendet). |
 
 ## Methodik
@@ -172,6 +173,16 @@ Erkannt wird eine Unterführung daran, dass eine Brücke (`bridge=*` an Bahn, St
 Echte Senken (tiefergelegte Durchfahrten) bleiben dabei erhalten, soweit ihre Rampen vor und hinter der Brücke liegen; nur der Boden der Senke unter dem Deck fehlt. Im synthetischen Testgebiet sinkt der Fehler (p95) auf Ways bis 30 m vor und hinter Bahnbrücken von 3,4 auf 1,9 Prozentpunkte (z14). In Berlin betrifft die Erkennung 2.775 Ways (501 unter Bahnbrücken); die Zahl kurzer Ways mit ≥ 6 % sinkt von 95 auf 78, und unter den 15 steilsten steht keine Unterführung mehr (vorher 8). Die Rohprofile zeigen dort Buckel von 3 bis 8 m im DGM.
 
 Für die Pipeline braucht das PBF neben den Straßen auch die Brücken: `osmium tags-filter … w/highway w/bridge w/man_made=bridge`.
+
+### OSM-Prüfung
+
+Mit `--diagnose-json` schreibt die Pipeline Stellen heraus, an denen OSM und Höhenmodell nicht zusammenpassen. In die Steigungen fließt das nicht ein; es hilft, Fehler zu finden, die sich sonst als Scheinsteigung zeigen:
+
+- **Kreuzungen ohne gemeinsamen Knoten:** Zwei Straßen kreuzen sich, ohne verbunden zu sein, und keine ist Brücke oder Tunnel (nur Klassen aus den Kacheln, ohne Flächen). Auf gleichem `layer` fehlt meist ein Kreuzungsknoten oder ein `bridge`/`tunnel`-Tag, auf verschiedenem `layer` das Bauwerk-Tag – dann rechnet die obere Straße mit dem Gelände der unteren.
+- **Höhensprünge an Knoten:** Die geglätteten Profile der Ways, die sich an einem Knoten treffen, enden mindestens 1 m auseinander (nur Ways mit genug Messpunkten am Knoten). Typisch für fehlende Brücken- oder Tunnel-Tags, Rampen, Böschungen und Fehler im DGM.
+- **Zu steile Brücken/Tunnel:** Die Interpolation zwischen den Anschlüssen wäre steiler als `--wh-structure-max-grade-pct`; das Bauwerk bleibt ohne Wert. Meist hängt ein Ende in OSM auf der falschen Ebene.
+
+`analysis_export.py` legt die Prüfung zusammen mit den vorausgewählten Wegen (kurz unter 100 m und ab 4 % in einer Kenngröße, oder ≥ 3 pp Abweichung zwischen zwei Kenngrößen; höchstens 20.000) als `<name>.analyse.json` neben die Kacheln. „Steigungen rechnen“ und der Berlin-Benchmark erzeugen sie automatisch.
 
 ### Unsicherheit
 
@@ -223,7 +234,9 @@ In der Viz:
 - **Analyse** (Akkordeon oben im Panel) zum Aufspüren systematischer Fehler im Kartenausschnitt:
   - *Steilste kurze:* die 15 steilsten kurzen Wege in der Kenngröße, nach der die Karte gefärbt ist (Länge und Schwelle wählbar), dazu die Fehlerbilder der Kandidaten als Filter mit Anzahl: unter Bahnbrücke, unter anderer Brücke, an Brücke/Tunnel, Brücke/Tunnel, unsicher, verankert, ohne Auffälligkeit.
   - *Größte Abweichung:* wo zwei Kenngrößen oder Varianten am weitesten auseinanderliegen.
-  - Ein Klick zoomt hin und pinnt den Weg samt Profil; die Leiste unter dem Kopf geht mit ‹ › durch die Liste. Die Liste folgt der Karte, bis ein Eintrag angeklickt wird, und bleibt dann stehen; ↻ holt den aktuellen Ausschnitt. Unter Zoom 13 fehlen kleinere Straßen in den Kacheln, die Liste sagt das dazu.
+  - *OSM-Prüfung:* Kreuzungen ohne Knoten, Höhensprünge an Knoten und zu steile Brücken/Tunnel aus der Analyse-Datei (siehe OSM-Prüfung), mit Link zur Stelle auf openstreetmap.org.
+  - Bereich: *Kartenausschnitt* (die geladenen Kacheln) oder *ganze Region*, wenn neben den Kacheln eine `<name>.analyse.json` liegt; dann gelten deren Vorauswahl-Grenzen, die Liste weist darauf hin.
+  - Ein Klick zoomt hin und pinnt den Weg samt Profil; die Leiste unter dem Kopf geht mit ‹ › durch die Liste. Im Ausschnitt folgt die Liste der Karte, bis ein Eintrag angeklickt wird, und bleibt dann stehen; ↻ holt den aktuellen Ausschnitt. Unter Zoom 13 fehlen kleinere Straßen in den Kacheln, die Liste sagt das dazu.
 - `?pmtiles=<url>` (auch mehrere, kommagetrennt) zeigt beliebige Archive an, z. B. ein frisch gebautes Tileset aus dem Bucket.
 
 ## GitHub Actions
@@ -258,6 +271,8 @@ Die Runner für öffentliche Repos haben 4 vCPU, 16 GB RAM und 14 GB SSD bei max
 - `find_outliers.py` – kurze, steile Ways mit OSM-Links, auch mit Werten anderer Verfahren als Spalten.
 - `synthetic_benchmark.py` – synthetisches Testgebiet mit bekannter Wahrheit für den Vergleich der Glättungs-Verfahren.
 - `network_smoothing.py` – die Glättungs-Varianten (Netzglättung, Trend, Valhalla-artig, roh).
+- `osm_checks.py` – OSM-Prüfung (Kreuzungen ohne Knoten, Höhensprünge an Knoten), genutzt von `way_gradients.py --diagnose-json`.
+- `analysis_export.py` – Analyse-Datei `<name>.analyse.json` neben den Kacheln: vorausgewählte Wege der ganzen Region und die OSM-Prüfung für den Analyse-Modus der Viz; `--markdown` für den Bericht.
 - `pipeline/` – Helfer für die Workflows (Regionsliste, Mapterhorn-Archive, Zusammenführen).
 - `uv run pytest` – Tests; `tests/synthetic.py` erzeugt Terrarium-PMTiles und ein PBF mit Brücke.
 - `node --test viz/tests/*.test.mjs` – Tests der reinen JS-Logik der Viz (Analyse), ohne Browser und ohne Pakete.

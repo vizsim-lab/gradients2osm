@@ -39,3 +39,33 @@ test('Vergleich überspringt Bauwerke bei klassischen Kenngrößen', () => {
   const d = m.rankDifferences(ways, { metricA: 'gradient_wh_pct', metricB: 'gradient_abs_avg_pct' });
   assert.deepEqual(d.top.map((w) => w.osmId), [2]);
 });
+
+test('Analyse-Datei der Region: URL, Wege und Prüflisten', () => {
+  assert.equal(m.analysisUrlFor('pmtiles://./data/berlin_v03.mlt.pmtiles'), './data/berlin_v03.analyse.json');
+  assert.equal(m.analysisUrlFor('pmtiles://https://x.de/a/b.pmtiles'), 'https://x.de/a/b.analyse.json');
+  const doc = {
+    felder: ['osm_id', 'gradient_wh_pct', 'length_m', 'underpass_kind', 'bbox'],
+    wege: [[7, 9.5, 20.0, 'Bahn', [13.1, 52.1, 13.2, 52.2]], [8, null, 40.0, null, [13.3, 52.3, 13.4, 52.4]]],
+    pruefung: {
+      kreuzungen: [{ a: 1, b: 2, hw_a: 'residential', hw_b: 'tertiary', layer: 0, lon: 13.4, lat: 52.5 }],
+      hoehenspruenge: [{ node: 9, jump_m: 2.5, way_tief: 3, way_hoch: 4, ways: 3, hw_tief: 'residential', hw_hoch: 'primary', lon: 13.5, lat: 52.6 }],
+      bauwerke_zu_steil: [{ way: 5, net_pct: -14.2, length_m: 30, highway: 'primary', lon: 13.6, lat: 52.7 }],
+    },
+  };
+  const ways = m.waysFromAnalysis(doc, 'r');
+  assert.equal(ways.length, 2);
+  assert.deepEqual(ways[0].bbox, [13.1, 52.1, 13.2, 52.2]);
+  assert.equal(ways[0].properties.underpass_kind, 'Bahn');
+  assert.ok(!('gradient_wh_pct' in ways[1].properties), 'null-Werte fehlen wie in den Kacheln');
+  const top = m.rankSteep(ways, { metric: 'gradient_wh_pct', maxLength: 60, minGrade: 6 }).top;
+  assert.deepEqual(top.map((w) => w.osmId), [7]);
+  const k = m.checkEntries(doc, 'r', 'kreuzungen');
+  assert.equal(k[0].osmId, 1);
+  assert.ok(m.inBounds(k[0], [13.3, 52.4, 13.5, 52.6]) && !m.inBounds(k[0], [13.0, 52.0, 13.1, 52.1]));
+  const j = m.checkEntries(doc, 'r', 'hoehenspruenge');
+  assert.equal(j[0].value, 2.5);
+  assert.equal(j[0].osmId, 3);
+  const b = m.checkEntries(doc, 'r', 'bauwerke_zu_steil');
+  assert.equal(b[0].value, 14.2);
+  assert.equal(b[0].net, -14.2);
+});

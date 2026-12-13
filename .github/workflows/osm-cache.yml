@@ -1,0 +1,41 @@
+name: OSM-Cache Berlin
+
+# Legt den Berlin-Extrakt der Woche im Actions-Cache von main ab. Caches von
+# main können alle Pull Requests lesen – der Benchmark hängt dann nicht davon
+# ab, ob Geofabrik gerade erreichbar ist (Caches eines PRs sieht nur dieser PR).
+
+on:
+  schedule:
+    - cron: '41 3 * * 1' # montags 03:41 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cache:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Kalenderwoche
+        id: woche
+        run: echo "kw=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache dieser Woche
+        id: osm-cache
+        uses: actions/cache@v6
+        with:
+          path: input/berlin.osm.pbf
+          key: osm-berlin-${{ steps.woche.outputs.kw }}
+
+      - name: Laden (Geofabrik, sonst Spiegel)
+        if: steps.osm-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p input
+          url=$(pipeline/fetch_first.sh input/berlin.osm.pbf \
+            https://download.geofabrik.de/europe/germany/berlin/berlin-latest.osm.pbf \
+            https://download.openstreetmap.fr/extracts/europe/germany/berlin-latest.osm.pbf \
+            https://download.openstreetmap.fr/extracts/europe/germany/berlin.osm.pbf)
+          echo "::notice title=OSM::$url"

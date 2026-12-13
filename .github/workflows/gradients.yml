@@ -117,6 +117,7 @@ jobs:
             --target-crs "${{ matrix.crs }}" \
             --out "output/${{ matrix.region }}.csv" \
             --out-parquet "output/${{ matrix.region }}.parquet" \
+            --diagnose-json "output/${{ matrix.region }}_diagnose.json" \
             ${VARIANTEN:+--varianten "$VARIANTEN"}
 
       - name: Kurzbericht
@@ -125,7 +126,9 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: region-${{ matrix.region }}
-          path: output/${{ matrix.region }}.parquet
+          path: |
+            output/${{ matrix.region }}.parquet
+            output/${{ matrix.region }}_diagnose.json
           retention-days: 3
           compression-level: 0
 
@@ -155,10 +158,19 @@ jobs:
       - name: Kacheln bauen (manby, MLT)
         run: OUT_DIR=output viz/preprocessing/build_pmtiles.sh "output/${TILESET}.parquet" "$TILESET"
 
+      # Für den Analyse-Modus der Viz: vorausgewählte Wege der ganzen Region und OSM-Prüfung
+      - name: Analyse-Datei
+        run: |
+          uv run python analysis_export.py --parquet "output/${TILESET}.parquet" \
+            --diagnose parts/*_diagnose.json --out "output/${TILESET}.analyse.json" --markdown output/pruefung.md
+          cat output/pruefung.md >> "$GITHUB_STEP_SUMMARY"
+
       - uses: actions/upload-artifact@v7
         with:
           name: tiles-${{ env.TILESET }}
-          path: output/${{ env.TILESET }}.mlt.pmtiles
+          path: |
+            output/${{ env.TILESET }}.mlt.pmtiles
+            output/${{ env.TILESET }}.analyse.json
           retention-days: 7
           compression-level: 0
 
@@ -176,6 +188,7 @@ jobs:
           uv tool install b2
           b2 account authorize > /dev/null
           b2 file upload --no-progress "$B2_BUCKET_NAME" "output/${TILESET}.mlt.pmtiles" "${TILESET}.mlt.pmtiles"
+          b2 file upload --no-progress "$B2_BUCKET_NAME" "output/${TILESET}.analyse.json" "${TILESET}.analyse.json"
           echo "Veröffentlicht: \`${TILESET}.mlt.pmtiles\` in \`${B2_BUCKET_NAME}\`" >> "$GITHUB_STEP_SUMMARY"
 
   pages:

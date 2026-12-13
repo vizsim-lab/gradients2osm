@@ -199,3 +199,76 @@ export function placeIntervals(intervals, { pipelineLength, drawnLength, offset 
     return reversed ? [offset + drawnLength - hi, offset + drawnLength - lo] : [offset + lo, offset + hi];
   }).filter(([a, b]) => b > a);
 }
+
+// ── Analyse-Datei der ganzen Region (analysis_export.py) ───────────────────
+
+// Neben den Kacheln: <name>.mlt.pmtiles → <name>.analyse.json
+export function analysisUrlFor(tileUrl) {
+  return tileUrl.replace(/^pmtiles:\/\//, '').replace(/(\.mlt)?\.pmtiles(\?.*)?$/, '.analyse.json');
+}
+
+// Kompakte Zeilen ("felder" + "wege") in dieselbe Form wie die Kachel-Wege
+export function waysFromAnalysis(doc, regionId) {
+  const fields = doc?.felder ?? [];
+  const iBbox = fields.indexOf('bbox');
+  const iId = fields.indexOf('osm_id');
+  if (iBbox < 0 || iId < 0) return [];
+  return (doc.wege ?? []).map((row) => {
+    const properties = {};
+    fields.forEach((f, i) => {
+      if (i !== iBbox && row[i] !== null && row[i] !== undefined) properties[f] = row[i];
+    });
+    const osmId = Number(row[iId]);
+    return { key: `${regionId}:${osmId}`, osmId, regionId, properties, bbox: row[iBbox] };
+  });
+}
+
+// OSM-Prüfung als Listeneinträge (Lage als kleiner Ausschnitt um den Punkt)
+export const CHECKS = [
+  {
+    id: 'kreuzungen',
+    label: 'Kreuzungen ohne Knoten',
+    info: 'Zwei Straßen kreuzen sich, ohne verbunden zu sein, und keine ist Brücke oder Tunnel. Auf gleichem layer '
+      + 'fehlt meist ein Kreuzungsknoten oder ein bridge/tunnel-Tag, auf verschiedenem layer das Bauwerk-Tag – '
+      + 'dann rechnet die obere Straße mit dem Gelände der unteren.',
+  },
+  {
+    id: 'hoehenspruenge',
+    label: 'Höhensprünge an Knoten',
+    info: 'Die geglätteten Profile der Wege an einem Knoten enden auf verschiedenen Höhen. Typisch für fehlende '
+      + 'Brücken- oder Tunnel-Tags, Rampen, Böschungen und Fehler im Höhenmodell.',
+  },
+  {
+    id: 'bauwerke_zu_steil',
+    label: 'zu steile Brücken/Tunnel',
+    info: 'Die Interpolation zwischen den Anschlüssen wäre steiler als 10 %, deshalb ohne Wert. Meist hängt ein Ende '
+      + 'in OSM auf der falschen Ebene.',
+  },
+];
+
+const POINT_PAD = 0.0004;
+
+export function checkEntries(doc, regionId, checkId) {
+  const list = doc?.pruefung?.[checkId] ?? [];
+  return list.map((c, i) => {
+    const bbox = [c.lon - POINT_PAD, c.lat - POINT_PAD / 1.6, c.lon + POINT_PAD, c.lat + POINT_PAD / 1.6];
+    if (checkId === 'kreuzungen') {
+      return { key: `${regionId}:k${i}`, regionId, osmId: c.a, other: c.b, lon: c.lon, lat: c.lat, bbox,
+        value: null, hwA: c.hw_a, hwB: c.hw_b, layer: c.layer, layerB: c.layer_b ?? c.layer,
+        properties: { highway: c.hw_a } };
+    }
+    if (checkId === 'hoehenspruenge') {
+      return { key: `${regionId}:n${c.node}`, regionId, osmId: c.way_tief, other: c.way_hoch, node: c.node,
+        lon: c.lon, lat: c.lat, bbox, value: c.jump_m, hwA: c.hw_tief, hwB: c.hw_hoch, ways: c.ways,
+        properties: { highway: c.hw_tief } };
+    }
+    return { key: `${regionId}:b${c.way}`, regionId, osmId: c.way, lon: c.lon, lat: c.lat, bbox,
+      value: Math.abs(c.net_pct), net: c.net_pct, length: c.length_m, hwA: c.highway,
+      properties: { highway: c.highway, length_m: c.length_m } };
+  });
+}
+
+export function inBounds(entry, bounds) {
+  if (!bounds) return true;
+  return entry.lon >= bounds[0] && entry.lon <= bounds[2] && entry.lat >= bounds[1] && entry.lat <= bounds[3];
+}
