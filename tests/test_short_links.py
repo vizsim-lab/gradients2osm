@@ -43,8 +43,10 @@ def results(tmp_path_factory):
         "default": run(tmp, dem, pbf, "default"),
         "no_anchor": run(tmp, dem, pbf, "no_anchor", "--wh-anchor-max-len-m", "0"),
         "no_buffer": run(tmp, dem, pbf, "no_buffer", "--wh-bridge-buffer-m", "0"),
+        # all rules that let a way run straight between its neighbours switched off
         "no_approach": run(tmp, dem, pbf, "no_approach", "--wh-approach-max-len-m", "0",
-                           "--wh-approach-layer-max-len-m", "0"),
+                           "--wh-approach-layer-max-len-m", "0", "--wh-class-max-grade", "",
+                           "--wh-bridge-uncert-max-pct", "1000"),
     }
 
 

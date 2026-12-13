@@ -244,6 +244,13 @@ export const CHECKS = [
     info: 'Die Interpolation zwischen den Anschlüssen wäre steiler als 10 %, deshalb ohne Wert. Meist hängt ein Ende '
       + 'in OSM auf der falschen Ebene.',
   },
+  {
+    id: 'zu_steil_fuer_klasse',
+    label: 'zu steil für die Straßenklasse',
+    info: 'Kurze Wege, die steiler sind, als ihre Straßenklasse erlaubt (motorway/trunk 8 %, primary/secondary 12 %, '
+      + 'tertiary 18 %), und auch zwischen ihren Nachbarn zu steil wären, deshalb ohne Wert. Typisch für Rampen '
+      + 'zwischen zwei Ebenen eines Knotens oder Wege an einer Mauer.',
+  },
 ];
 
 const POINT_PAD = 0.0004;
@@ -261,6 +268,11 @@ export function checkEntries(doc, regionId, checkId) {
       return { key: `${regionId}:n${c.node}`, regionId, osmId: c.way_tief, other: c.way_hoch, node: c.node,
         lon: c.lon, lat: c.lat, bbox, value: c.jump_m, hwA: c.hw_tief, hwB: c.hw_hoch, ways: c.ways,
         properties: { highway: c.hw_tief } };
+    }
+    if (checkId === 'zu_steil_fuer_klasse') {
+      return { key: `${regionId}:c${c.way}`, regionId, osmId: c.way, lon: c.lon, lat: c.lat, bbox,
+        value: c.pct, between: c.interp_pct, limit: c.limit_pct, length: c.length_m, hwA: c.highway,
+        properties: { highway: c.highway, length_m: c.length_m } };
     }
     return { key: `${regionId}:b${c.way}`, regionId, osmId: c.way, lon: c.lon, lat: c.lat, bbox,
       value: Math.abs(c.net_pct), net: c.net_pct, length: c.length_m, hwA: c.highway,

@@ -39,6 +39,16 @@ DEFAULT_ANCHOR_GAIN = 2.0
 DEFAULT_APPROACH_MAX_LEN_M = 40.0
 DEFAULT_APPROACH_LAYER_MAX_LEN_M = 120.0
 DEFAULT_STRUCTURE_MAX_GRADE = 0.10
+# Plausibility by road class: short ways steeper than this are not trusted
+# (DEM walls or cut flanks next to the line) and run straight between their
+# neighbours like bridge approaches; if that is still too steep, they get no
+# value. Links (motorway_link, …) use the limit of their base class.
+DEFAULT_CLASS_MAX_GRADE = (
+    ("motorway", 0.08), ("trunk", 0.08), ("primary", 0.12), ("secondary", 0.12), ("tertiary", 0.18),
+)
+DEFAULT_CLASS_CHECK_MAX_LEN_M = 100.0
+# Ways at a bridge this uncertain are treated like approaches as well
+DEFAULT_BRIDGE_UNCERT_MAX = 0.025
 # Unsicherheit: seitliche Verschiebung für die Querempfindlichkeit und
 # Grundgenauigkeit des DGM (relativ zwischen nahen Punkten)
 DEFAULT_UNCERT_LATERAL_M = 3.0
@@ -66,10 +76,35 @@ class WhParams:
     approach_layer_max_len_m: float = DEFAULT_APPROACH_LAYER_MAX_LEN_M
     # Interpolierte Bauwerke/Zufahrten steiler als dies gelten als unplausibel
     structure_max_grade: float = DEFAULT_STRUCTURE_MAX_GRADE
+    # Plausibility by road class for ways shorter than class_check_max_len_m,
+    # and the uncertainty above which a way at a bridge is not trusted
+    class_max_grade: tuple[tuple[str, float], ...] = DEFAULT_CLASS_MAX_GRADE
+    class_check_max_len_m: float = DEFAULT_CLASS_CHECK_MAX_LEN_M
+    bridge_uncert_max: float = DEFAULT_BRIDGE_UNCERT_MAX
     # Unsicherheit: Profile so weit links/rechts parallel versetzt abtasten
     # (0 = keine Querempfindlichkeit) und Grundgenauigkeit des DGM in Metern
     uncert_lateral_m: float = DEFAULT_UNCERT_LATERAL_M
     uncert_dem_sigma_m: float = DEFAULT_UNCERT_DEM_SIGMA_M
+
+
+def class_max_grade(params: WhParams, highway: str) -> float | None:
+    """Plausible maximum gradient for a highway class (links use their base class), or None."""
+    base = highway[: -len("_link")] if highway.endswith("_link") else highway
+    for name, limit in params.class_max_grade:
+        if name == base:
+            return limit
+    return None
+
+
+def parse_class_max_grade(text: str) -> tuple[tuple[str, float], ...]:
+    """'motorway=8,primary=12' → (("motorway", 0.08), ("primary", 0.12)); empty = off."""
+    out = []
+    for part in text.split(","):
+        if not part.strip():
+            continue
+        name, _, pct = part.partition("=")
+        out.append((name.strip(), float(pct) / 100.0))
+    return tuple(out)
 
 
 def uniform_resample(mx: np.ndarray, my: np.ndarray, spacing_m: float):

@@ -99,7 +99,7 @@ def load_diagnose(paths: list[Path]) -> dict | None:
             continue
         d = json.loads(path.read_text(encoding="utf-8"))
         if merged is None:
-            merged = {"kreuzungen": [], "hoehenspruenge": [], "bauwerke_zu_steil": []}
+            merged = {"kreuzungen": [], "hoehenspruenge": [], "bauwerke_zu_steil": [], "zu_steil_fuer_klasse": []}
         for key in merged:
             merged[key].extend(d.get(key, []))
     if merged is not None:
@@ -140,6 +140,7 @@ def build(parquet: Path, diagnose: list[Path] | Path | None, max_ways: int = 20_
             "kreuzungen": d.get("kreuzungen", []),
             "hoehenspruenge": jumps[:2000],
             "bauwerke_zu_steil": sorted(d.get("bauwerke_zu_steil", []), key=lambda b: -abs(b["net_pct"])),
+            "zu_steil_fuer_klasse": sorted(d.get("zu_steil_fuer_klasse", []), key=lambda w: -w["pct"]),
         }
     return out
 
@@ -160,7 +161,8 @@ def to_markdown(doc: dict, top: int = 10) -> str:
         f"| Kreuzungen ohne gemeinsamen Knoten, gleicher layer, keine Brücke/Tunnel | {same:,} |",
         f"| Kreuzungen auf verschiedenem layer, aber ohne Brücke/Tunnel | {len(p['kreuzungen']) - same:,} |",
         f"| Höhensprünge ab 1 m an Knoten | {len(p['hoehenspruenge']):,} |",
-        f"| Brücken/Tunnel ohne Wert, weil zu steil | {len(p['bauwerke_zu_steil']):,} |", "",
+        f"| Brücken/Tunnel ohne Wert, weil zu steil | {len(p['bauwerke_zu_steil']):,} |",
+        f"| Kurze Wege ohne Wert, weil zu steil für ihre Straßenklasse | {len(p.get('zu_steil_fuer_klasse', [])):,} |", "",
     ]
     if p["hoehenspruenge"]:
         lines += [f"Größte Höhensprünge an Knoten (die {min(top, len(p['hoehenspruenge']))} größten):\n",
@@ -175,6 +177,15 @@ def to_markdown(doc: dict, top: int = 10) -> str:
                   "| Way | highway | Länge m | netto % |", "|---|---|---|---|"]
         for b in p["bauwerke_zu_steil"][:top]:
             lines.append(f"| [{b['way']}]({OSM}/way/{b['way']}) | {b['highway']} | {b['length_m']:.0f} | {b['net_pct']:.1f} |")
+        lines.append("")
+    if p.get("zu_steil_fuer_klasse"):
+        lines += ["Kurze Wege ohne Wert, weil sie auch zwischen ihren Nachbarn zu steil für ihre Straßenklasse wären:\n",
+                  "| Way | highway | Länge m | eigenes Profil % | zwischen den Nachbarn % | Grenze % |",
+                  "|---|---|---|---|---|---|"]
+        for w in p["zu_steil_fuer_klasse"][:top]:
+            between = "–" if w.get("interp_pct") is None else f"{w['interp_pct']:.1f}"
+            lines.append(f"| [{w['way']}]({OSM}/way/{w['way']}) | {w['highway']} | {w['length_m']:.0f} | "
+                         f"{w['pct']:.1f} | {between} | {w['limit_pct']:g} |")
         lines.append("")
     if p["kreuzungen"]:
         lines += [f"Kreuzungen ohne gemeinsamen Knoten (die ersten {min(top, len(p['kreuzungen']))}):\n",
