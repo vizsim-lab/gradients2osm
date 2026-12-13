@@ -80,3 +80,26 @@ def test_long_bridge_keeps_both_connection_heights_across_tiles():
     tiled = solve_tiled(ways, v, 1000.0, 200.0)
     assert whole["netzk80"][2]["net"] * 100 == pytest.approx(1.0, abs=0.01)  # 30 m on 3 km
     assert tiled["netzk80"][2]["net"] * 100 == pytest.approx(1.0, abs=0.01)
+
+
+def test_trend_variants_match_on_shifted_tiles():
+    # Irregular streets on steep terrain: the tiles' bounding boxes do not line up,
+    # their trend grids must still sample the same points as one big grid
+    def rough(x, y):
+        x, y = np.asarray(x, dtype=float), np.asarray(y, dtype=float)
+        return 250 + 60 * np.sin(x / 180.0) * np.cos(y / 230.0) + 0.05 * x
+
+    rng = np.random.default_rng(2)
+    ways = []
+    for i in range(60):
+        x0, y0, ang, length = rng.uniform(0, 3000), rng.uniform(0, 3000), rng.uniform(0, np.pi), rng.uniform(150, 600)
+        xs = np.array([x0, x0 + length * np.cos(ang)])
+        ys = np.array([y0, y0 + length * np.sin(ang)])
+        ways.append(street([2 * i, 2 * i + 1], xs, ys, rng, rough, noise=0.1))
+    variants = [parse_variant("netz15"), parse_variant("netz30")]
+    whole, _ = solve_network(ways, variants, None, rough)
+    tiled = solve_tiled(ways, variants, 1000.0, 500.0, rough)
+    for v in variants:
+        a = np.array([m["gradient"] for m in whole[v.name]])
+        b = np.array([m["gradient"] for m in tiled[v.name]])
+        assert np.max(np.abs(a - b)) * 100.0 < 0.001, v.name
