@@ -1589,6 +1589,13 @@ def main() -> None:
                     n_ok += stats["wh"] is not None
                     emit(rec, stats, False)
                 n_app = 0
+                # Diagnose: Ways ganz unter einer Brücke – zwischen zwei Höhen interpoliert,
+                # nur an einer Höhe hängend (dann flach) oder ganz ohne?
+                under_ends = [0, 0, 0]
+                for rec, stats in approaches:
+                    if stats.get("underpass_m") is not None and stats["wh"] is None:
+                        h0, h1 = elev.get(int(rec.node_ids[0])), elev.get(int(rec.node_ids[-1]))
+                        under_ends[2 if h0 is None or h1 is None else (1 if abs(h1 - h0) < 1e-6 else 0)] += 1
                 for rec, stats in approaches:
                     interp = decoupled_stats(rec, to_metric, elev, vertex_set, args.min_length_m)
                     own = stats["wh"]
@@ -1609,6 +1616,9 @@ def main() -> None:
                     emit(rec, stats, True)
                 log.info("Brücken/Tunnel/überdeckt: %d Ways, %d davon interpoliert (%d unplausibel verworfen); "
                          "Zufahrten: %d von %d interpoliert.", len(deferred), n_ok, n_implausible, n_app, len(approaches))
+                if sum(under_ends):
+                    log.info("Unterführungen: %d Ways ganz unter einer Brücke; zwischen zwei Höhen interpoliert: %d, "
+                             "nur eine Höhe (flach): %d, ohne Höhe: %d.", sum(under_ends), *under_ends)
 
             if variants:
                 for line in compute_variants(pending, variants, to_metric, dem, args.target_crs, shared_nodes,
