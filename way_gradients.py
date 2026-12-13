@@ -1136,7 +1136,9 @@ def compute_variants(
     """
     Rechnet die Glättungs-Varianten (network_smoothing.py) für alle Ways und
     hängt sie als stats["variants"][name] an. Grundlage sind die Rohprofile aus
-    Pass A; Brücken/Tunnel/überdeckte Ways tragen nur ihre Knoten bei.
+    Pass A. Nur mit ihren Knoten, also als Gerade zwischen den Nachbarn, zählen
+    wie bei Robust: Brücken, Tunnel, überdeckte Ways, kurze Brückenzufahrten und
+    Ways, die mindestens zur Hälfte unter einer Brücke liegen (classify_way).
     Gibt Zeilen fürs Log zurück.
     """
     import time
@@ -1145,7 +1147,7 @@ def compute_variants(
     profiles: list[WayProfile] = []
     for rec, stats, _ in pending:
         raw = stats.get("profile")
-        if not rec.decoupled and raw is not None and raw["s"].size >= 2:
+        if not rec.decoupled and not stats.get("approach") and raw is not None and raw["s"].size >= 2:
             s_arr, x_arr, y_arr = raw["s"], raw["x"], raw["y"]
             conns = []
             for i, (_h, _r, s_n) in (stats.get("node_elev") or {}).items():
@@ -1615,7 +1617,9 @@ def main() -> None:
                         if kind == "approach":
                             # Kurze bzw. aufgeständerte Zufahrt einer Brücke/eines Tunnels:
                             # eigenes Profil ist vom Bauwerk verfälscht → wie das Bauwerk
-                            # zwischen verlässlichen Knoten interpolieren.
+                            # zwischen verlässlichen Knoten interpolieren. Die Netz-Varianten
+                            # behandeln sie ebenso (compute_variants).
+                            stats["approach"] = True
                             approaches.append((rec, stats, is_adjacent))
                             continue
                         for i, (h, r, _s) in stats["node_elev"].items():
