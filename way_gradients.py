@@ -1118,6 +1118,10 @@ class Runner:
             self.pool = None
 
 
+# Diagnose im Log: Bauwerke, die eine Variante steiler als das macht
+STEEP_STRUCTURE_LOG = 0.06
+
+
 def compute_variants(
     pending: list[tuple[WayRecord, dict, bool]],
     variants: list,
@@ -1213,15 +1217,25 @@ def compute_variants(
                     results[k] = per_way_variant(v, pr, tr, None)
             extra = ""
         n_ok = 0
+        steep: list[tuple[float, int, float]] = []  # Diagnose: Bauwerke über 6 % netto
         for k, (rec, stats, _) in enumerate(pending):
             m = results[k]
             if m is not None and (profiles[k].length < min_length_m or not np.isfinite(m["gradient"])):
                 m = None
+            if m is not None and rec.decoupled and abs(m["net"]) > STEEP_STRUCTURE_LOG:
+                steep.append((abs(float(m["net"])), rec.osm_id, profiles[k].length))
             if m is not None and rec.decoupled and abs(m["net"]) > max_structure_grade:
                 m = None  # wie bei der Hauptvariante: lieber kein Wert als eine erfundene Steigung
             stats.setdefault("variants", {})[v.name] = m
             n_ok += m is not None
         lines.append(f"Variante {v.name}: {n_ok:,} Ways mit Wert ({time.perf_counter() - t1:.1f} s{extra}).")
+        if steep:
+            steep.sort(reverse=True)
+            dropped = sum(net > max_structure_grade for net, _, _ in steep)
+            lines.append(
+                f"Variante {v.name}: {len(steep)} Bauwerke über {STEEP_STRUCTURE_LOG * 100:g} % netto, "
+                f"{dropped} davon über {max_structure_grade * 100:g} % verworfen; steilste: "
+                + ", ".join(f"w{wid} {net * 100:.0f} % auf {length:.0f} m" for net, wid, length in steep[:8]))
     return lines
 
 

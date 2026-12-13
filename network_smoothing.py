@@ -339,12 +339,41 @@ class NetworkGraph:
 
 
     # -- Krümmung (netzk) ----------------------------------------------------
+    def structure_gaps(self) -> np.ndarray:
+        """
+        Punkte ohne Messwert, die über ebensolche an einem Bauwerk hängen: das
+        Bauwerk selbst und die maskierten Meter seiner Zufahrten. Dort gilt kein
+        Krümmungsterm; die Lücke wird gerade zwischen den letzten Messwerten
+        beiderseits gefüllt, wie bei der Netzglättung erster Ordnung.
+        """
+        from scipy.sparse import coo_matrix
+        from scipy.sparse.csgraph import connected_components
+
+        nv = len(self.vx)
+        if not nv:
+            return np.zeros(0, dtype=bool)
+        empty = np.asarray(self.sum_m, dtype=float) <= 0
+        i = np.asarray(self.ei, dtype=np.int64)
+        j = np.asarray(self.ej, dtype=np.int64)
+        struct = np.asarray(self.estruct, dtype=bool)
+        seed = np.zeros(nv, dtype=bool)
+        seed[i[struct]] = True
+        seed[j[struct]] = True
+        seed &= empty
+        both = empty[i] & empty[j]
+        links = coo_matrix((np.ones(int(both.sum())), (i[both], j[both])), shape=(nv, nv))
+        ncomp, labels = connected_components(links, directed=False)
+        touched = np.bincount(labels, weights=seed.astype(float), minlength=ncomp) > 0
+        return empty & touched[labels]
+
     def curvature_triplets(self, straight_deg: float = STRAIGHT_DEG):
         """
         Tripel (a, b, c, h₁, h₂): drei aufeinanderfolgende Punkte eines Ways und,
         über Knoten hinweg, zwei Ways, die fast gerade weiterlaufen. Nicht über
-        Brückenenden: Die Rampe davor soll die Brücke nicht verbiegen; sie läuft
-        als Gerade zwischen den Anschlusshöhen wie bei den anderen Verfahren.
+        Brückenenden und nicht in der Lücke um ein Bauwerk (structure_gaps): Dort
+        würde der Krümmungsterm die Steigung der letzten Messwerte über die
+        maskierten Meter verlängern, und kurze Brücken bekämen aus dem Rauschen
+        beider Seiten eine erfundene Steigung.
         """
         nv = len(self.vx)
         vx = np.asarray(self.vx)
@@ -400,7 +429,10 @@ class NetworkGraph:
         if not parts:
             empty = np.zeros(0, dtype=np.int64)
             return empty, empty, empty, np.zeros(0), np.zeros(0)
-        return tuple(np.concatenate(cols) for cols in zip(*parts))
+        a, b, c, h1, h2 = (np.concatenate(cols) for cols in zip(*parts))
+        gap = self.structure_gaps()
+        keep = ~(gap[a] | gap[b] | gap[c])
+        return a[keep], b[keep], c[keep], h1[keep], h2[keep]
 
     def solve_curvature(self, cutoff_m: float, tol: float = 1e-8,
                         straight_deg: float = STRAIGHT_DEG) -> tuple[np.ndarray, dict]:
@@ -428,7 +460,8 @@ class NetworkGraph:
         K = coo_matrix((np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols))), shape=(nv, nv)).tocsr()
 
         # winziger Steigungsterm nur an Kanten zu Punkten ohne Tripel (lose Enden,
-        # kurze Bauwerke): bindet sie an ihre Nachbarn, ohne den Rest zu verbiegen
+        # Bauwerke samt maskierter Zufahrt): füllt sie gerade zwischen ihren
+        # Nachbarn, ohne den Rest zu verbiegen
         in_trip = np.zeros(nv, dtype=bool)
         for arr in (a, b, c):
             in_trip[arr] = True
