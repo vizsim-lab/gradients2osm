@@ -60,6 +60,16 @@ def test_bridge_is_interpolated_instead_of_zero(run):
     assert rows[ids["sparse"]]["is_bridge_adjacent"] == "1"
 
 
+def test_endpoint_net_has_sign_like_matsim(run):
+    # Höhen nur an den Enden, mit Vorzeichen in Way-Richtung (wie MATSims gradient)
+    _, ids, rows = run
+    for role in ("sparse", "dense"):
+        r = rows[ids[role]]
+        assert val(r, "grade_endpoint_net_pct") == pytest.approx(2.0, abs=0.3)
+        assert val(r, "grade_endpoint_net_pct") == pytest.approx(val(r, "gradient_endpoint_pct"))
+    assert val(rows[ids["bridge"]], "grade_endpoint_net_pct") == 0.0  # klassische Spalten: Bauwerke 0
+
+
 def test_flat_way_across_archive_boundary(run):
     _, ids, rows = run
     assert val(rows[ids["flat"]], "gradient_wh_pct") < 0.3

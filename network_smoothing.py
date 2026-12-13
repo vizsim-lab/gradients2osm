@@ -31,8 +31,18 @@ die Höhen entlang des Ways werden:
   winziger Steigungsterm bindet Punkte ohne Tripel (lose Enden) an ihre Nachbarn.
 - ``trend``: nur das flächig geglättete Höhenmodell (Gauß σ), an den Punkten
   abgelesen; Bauwerke als Gerade zwischen den Enden.
-- ``valhalla``: Rohprofil alle 60 m, Steigung 0 unter 10 m (wie Valhallas
-  elevationbuilder); Bauwerke als Gerade zwischen den Enden.
+- ``valhalla``: der Router Valhalla nachgebaut (mjolnir/elevationbuilder.cc und
+  skadi/util.cc, Stand Dezember 2026), als fremdes Verfahren ohne unsere Masken
+  und Plausibilitätsregeln. Je Kante zwischen Kreuzungen Höhen ab dem Anfang alle
+  60 m plus das Ende; jede Abschnittssteigung wird durch 60 m geteilt, auch das
+  kürzere Reststück und ganze Kanten unter 60 m. Daraus das energiegewichtete
+  Mittel (Abschnitte auf −10 bis +15 % gekappt, Gewicht 1 + g/7 bergauf,
+  1 + g/17 bergab), auf Valhallas 4-bit-Klasse gerundet; Kanten unter 10 m 0.
+  Brücken und Tunnel: Steigung aus dem DGM an den Kantenenden, Klasse auf etwa
+  ±3 % gekappt. Auf und Ab aus dem gespeicherten Profil (höchstens alle 32 m).
+- ``grob60``: bis Dezember 2026 als „Valhalla-artig“ geführt: Rohprofil
+  gleichmäßig alle höchstens 60 m je Way mit echter Länge, Steigung 0 unter 10 m;
+  Bauwerke als Gerade zwischen den Enden. Ein einfacher 60-m-Tiefpass.
 - ``roh``: Rohprofil alle 5 m ohne Glättung, als Untergrenze.
 """
 
@@ -60,15 +70,17 @@ VARIANT_FIELDS = ("gradient_pct", "net_pct", "max_pct", "gain_m", "loss_m")
 @dataclass(frozen=True)
 class Variant:
     name: str
-    art: str  # netz, netzk, trend, valhalla, roh
+    art: str  # netz, netzk, trend, valhalla, grob60, roh
     ell: float | None = None  # Glättungslänge (netz) bzw. Grenzwellenlänge (netzk)
     sigma: float | None = None  # Trend: Gauß-σ in Metern; None = ohne Trend
     label: str = ""
+    # Nachbau eines fremden Verfahrens: ohne unsere Plausibilitätsregeln (Bauwerke, Straßenklassen)
+    extern: bool = False
 
 
 def parse_variant(name: str) -> Variant:
     """
-    Namen wie netz15, netz30_sigma300, netz15_ohne_trend, netzk80, trend25, valhalla, roh.
+    Namen wie netz15, netz30_sigma300, netz15_ohne_trend, netzk80, trend25, valhalla, grob60, roh.
     Default-Trend der Netzglättung: σ = 150 m.
     """
     n = name.strip()
@@ -86,10 +98,12 @@ def parse_variant(name: str) -> Variant:
     if m:
         return Variant(n, "trend", sigma=float(m.group(1)), label=f"Trend σ {float(m.group(1)):g} m")
     if n == "valhalla":
-        return Variant(n, "valhalla", label="Valhalla-artig (60 m)")
+        return Variant(n, "valhalla", label="Valhalla (nachgebaut)", extern=True)
+    if n == "grob60":
+        return Variant(n, "grob60", label="Grob 60 m (früher „Valhalla-artig“)")
     if n == "roh":
         return Variant(n, "roh", label="Roh (5 m, ungeglättet)")
-    raise ValueError(f"Unbekannte Variante {name!r} (netz15, netz30, netz15_ohne_trend, netzk80, trend25, valhalla, roh …)")
+    raise ValueError(f"Unbekannte Variante {name!r} (netz15, netz30, netz15_ohne_trend, netzk80, trend25, valhalla, grob60, roh …)")
 
 
 def variant_columns(variants: list[Variant]) -> list[str]:
@@ -653,9 +667,128 @@ def raw_profile(p: WayProfile) -> tuple[np.ndarray, np.ndarray] | None:
     return p.s, np.interp(p.s, p.s[ok], p.r[ok])
 
 
+# ---------------------------------------------------------------------------
+# Valhalla nachgebaut (mjolnir/elevationbuilder.cc, skadi/util.cc, Stand Dezember 2026)
+# ---------------------------------------------------------------------------
+
+# Abstand der Höhenproben je Kante; jede Abschnittssteigung wird durch ihn geteilt
+VALHALLA_POSTING_M = 60.0
+# kürzere Kanten bekommen Steigung 0
+VALHALLA_MIN_EDGE_M = 10.0
+# gespeichertes Höhenprofil (Auf und Ab): höchstens alle 32 m, dazu die Kantenenden
+VALHALLA_PROFILE_M = 32.0
+# Brücken und Tunnel: Klasse 4 bis 8 (etwa ±3 %), steilster Abschnitt höchstens 3 %
+VALHALLA_STRUCTURE_CLASSES = (4, 8)
+VALHALLA_STRUCTURE_MAX_PCT = 3.0
+
+
+def valhalla_positions(length: float) -> np.ndarray:
+    """Abtaststellen einer Kante ab ihrem Anfang: alle 60 m, solange vor dem Ende, dazu das Ende."""
+    return np.append(np.arange(0.0, length, VALHALLA_POSTING_M), length)
+
+
+def valhalla_weighted_grade(heights: np.ndarray) -> tuple[float, float, float]:
+    """
+    Wie skadi::weighted_grade: Steigung je Abschnitt = Δh · 100 / 60 (Prozent), auf
+    −10 bis +15 % gekappt und mit 1 + g/7 (bergauf) bzw. 1 + g/17 gewichtet gemittelt.
+    Dazu der steilste Auf- und Abschnitt, ungekappt. Rückgabe in Prozent.
+    """
+    g = np.diff(np.asarray(heights, dtype=float)) * (100.0 / VALHALLA_POSTING_M)
+    if g.size == 0:
+        return 0.0, 0.0, 0.0
+    gc = np.clip(g, -10.0, 15.0)
+    weight = 1.0 + gc / np.where(gc > 0, 7.0, 17.0)
+    return float(np.sum(gc * weight) / np.sum(weight)), float(max(0.0, g.max())), float(min(0.0, g.min()))
+
+
+def valhalla_grade_class(weighted_pct: float) -> int:
+    """Valhallas 4-bit-Klasse: 0 = −10 %, 6 = 0 %, 15 = +15 %."""
+    return int(min(15, max(0, math.floor(weighted_pct * 0.6 + 6.5))))
+
+
+def valhalla_class_grade(cls: int) -> float:
+    """Klassenmitte als Steigung (Bruchteil)."""
+    return (cls - 6) / 0.6 / 100.0
+
+
+def _valhalla_bounds(length: float, cuts) -> list[float]:
+    inner = sorted(float(c) for c in cuts if MERGE_TOL_M < c < length - MERGE_TOL_M)
+    out = [0.0]
+    for c in inner:
+        if c - out[-1] > MERGE_TOL_M:
+            out.append(c)
+    out.append(float(length))
+    return out
+
+
+def _valhalla_sum(edges: list[tuple[float, int, float, float]], z: np.ndarray, length: float) -> dict:
+    """edges: (Länge, Klasse, steilster Auf-, steilster Abschnitt in %) → Kennzahlen je Way."""
+    net = sum(le * valhalla_class_grade(c) for le, c, _, _ in edges) / length
+    grad = sum(le * abs(valhalla_class_grade(c)) for le, c, _, _ in edges) / length
+    mx = max((max(up, -down) / 100.0 for _, _, up, down in edges), default=0.0)
+    gain, loss = hysteresis_gain_loss(z, 0.5)
+    return {"gradient": grad, "net": net, "max": mx, "gain": gain, "loss": loss}
+
+
+def valhalla_way_metrics(s: np.ndarray, h: np.ndarray, length: float, cuts) -> dict | None:
+    """
+    Ein Way mit Rohhöhen h(s), geteilt an den Kreuzungen (cuts, Abstand entlang des
+    Ways) in Valhallas Kanten. Masken zählen nicht: Valhalla nimmt das DGM, wie es ist.
+    Netto- und mittlere Steigung längengewichtet über die Kanten, in Way-Richtung.
+    """
+    s = np.asarray(s, dtype=float)
+    h = np.asarray(h, dtype=float)
+    ok = np.isfinite(h)
+    if length <= 0 or ok.sum() < 2:
+        return None
+    s, h = s[ok], h[ok]
+    edges, zs = [], []
+    bounds = _valhalla_bounds(length, cuts)
+    for a, b in zip(bounds[:-1], bounds[1:]):
+        le = b - a
+        heights = np.interp(a + valhalla_positions(le), s, h)
+        wg, up, down = valhalla_weighted_grade(heights) if le >= VALHALLA_MIN_EDGE_M else (0.0, 0.0, 0.0)
+        edges.append((le, valhalla_grade_class(wg), up, down))
+        prof = np.interp(a + np.linspace(0.0, le, int(le // VALHALLA_PROFILE_M) + 2), s, h)
+        zs.append(prof if not zs else prof[1:])
+    return _valhalla_sum(edges, np.concatenate(zs), length)
+
+
+def valhalla_structure_metrics(points: list[tuple[float, float]], length: float) -> dict | None:
+    """
+    Brücke oder Tunnel: points = (Abstand, DGM-Höhe) an den Kantenenden. Wie im
+    elevationbuilder laufen die Höhen linear vom Anfang aus in Schritten Δh / Punktzahl
+    (das Ende wird knapp verfehlt); die Klasse wird auf 4 bis 8 gekappt, der steilste
+    Abschnitt auf 3 %. Auf und Ab aus der Geraden zwischen den Knotenhöhen.
+    """
+    pts = sorted(points)
+    if length <= 0 or len(pts) < 2 or not all(np.isfinite(hh) for _, hh in pts):
+        return None
+    lo, hi = VALHALLA_STRUCTURE_CLASSES
+    edges, z = [], [pts[0][1]]
+    for (a, ha), (b, hb) in zip(pts[:-1], pts[1:]):
+        le = b - a
+        if le <= 0:
+            continue
+        n = valhalla_positions(le).size
+        heights = ha + (hb - ha) / n * np.arange(n)
+        wg, up, down = valhalla_weighted_grade(heights) if le >= VALHALLA_MIN_EDGE_M else (0.0, 0.0, 0.0)
+        cls = min(hi, max(lo, valhalla_grade_class(wg)))
+        edges.append((le, cls, min(up, VALHALLA_STRUCTURE_MAX_PCT), max(down, -VALHALLA_STRUCTURE_MAX_PCT)))
+        z.append(hb)
+    if not edges:
+        return None
+    return _valhalla_sum(edges, np.asarray(z, dtype=float), length)
+
+
 def per_way_variant(v: Variant, p: WayProfile, trend_at_samples: np.ndarray | None,
                     end_heights: tuple[float, float] | None) -> dict | None:
-    """Varianten ohne Netz: trend, valhalla, roh. end_heights für Bauwerke."""
+    """Varianten ohne Netz: trend, valhalla, grob60, roh. end_heights für Bauwerke."""
+    if v.art == "valhalla":
+        # Bauwerke brauchen DGM-Höhen an den Enden, das übernimmt der Aufrufer
+        if p.structure or p.s is None or p.r is None:
+            return None
+        return valhalla_way_metrics(p.s, p.r, p.length, [c[1] for c in p.connectors])
     if p.structure or p.s is None:
         if end_heights is None or not all(np.isfinite(end_heights)):
             return None
@@ -670,7 +803,7 @@ def per_way_variant(v: Variant, p: WayProfile, trend_at_samples: np.ndarray | No
     s, r = raw
     if v.art == "roh":
         return profile_metrics(s, r, p.length)
-    if v.art == "valhalla":
+    if v.art == "grob60":
         if p.length < 10.0:
             return {"gradient": 0.0, "net": 0.0, "max": 0.0, "gain": 0.0, "loss": 0.0}
         n = max(2, int(math.ceil(p.length / 60.0)) + 1)

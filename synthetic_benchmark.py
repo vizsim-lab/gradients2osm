@@ -63,7 +63,7 @@ SIZE = 2400.0
 GRID = 100.0
 LINES = [50.0 + k * GRID for k in range(24)]  # 50 … 2350
 
-DEFAULT_VARIANTS = "netz15,netz30,netz15_ohne_trend,trend25,valhalla,roh"
+DEFAULT_VARIANTS = "netzk80,netz15,netz30,netz15_ohne_trend,trend25,valhalla,grob60,roh"
 
 
 def smoothstep(e0: float, e1: float, v):
@@ -551,7 +551,22 @@ def candidates(variant_names: list[str]) -> list[Candidate]:
         v = parse_variant(name)
         out.append(Candidate(v.label, "haupt", f"{name}_gradient_pct", f"{name}_net_pct"))
     out.append(Candidate("Savitzky-Golay (alt, „Geglättet“)", "haupt", "gradient_smooth_pct", None))
+    # Höhen nur an den Enden, wie MATSim main aus den Höhen der Linkknoten
+    out.append(Candidate("Endpunkt (wie MATSim heute)", "haupt", "gradient_endpoint_pct", "grade_endpoint_net_pct"))
     return out
+
+
+# HBEFA-Steigungsklassen 0, ±2, ±4, ±6 % mit Grenzen bei 1, 3 und 5 % (Leitfaden Verkehrssituationen)
+HBEFA_BOUNDS_PCT = (1.0, 3.0, 5.0)
+
+
+def hbefa_class(net_pct) -> np.ndarray:
+    """Klasse mit Vorzeichen in Way-Richtung: −6, −4, −2, 0, 2, 4, 6 (NaN bleibt NaN)."""
+    v = np.asarray(net_pct, dtype=float)
+    a = np.abs(v)
+    lo, mid, hi = HBEFA_BOUNDS_PCT
+    cls = np.select([a < lo, a < mid, a < hi], [0.0, 2.0, 4.0], 6.0)
+    return np.where(np.isfinite(v), np.sign(v) * cls, np.nan)
 
 
 def evaluate(runs: dict[str, pd.DataFrame], truth: pd.DataFrame, cands: list[Candidate], min_len: float = 15.0) -> pd.DataFrame:
@@ -598,8 +613,12 @@ def evaluate(runs: dict[str, pd.DataFrame], truth: pd.DataFrame, cands: list[Can
             nerr = (net - j["true_net_pct"])[hn].abs()
             row["Netto Median"] = nerr.median()
             row["Netto p95"] = q(nerr, 0.95)
+            # Klassentreffer: Längenanteil mit derselben HBEFA-Klasse wie die Wahrheit
+            lw = j.loc[hn, "true_length_m"]
+            hit = hbefa_class(net[hn]) == hbefa_class(j.loc[hn, "true_net_pct"])
+            row["HBEFA-Klasse"] = float((lw * hit).sum() / lw.sum() * 100.0) if lw.sum() > 0 else np.nan
         else:
-            row["Netto Median"] = row["Netto p95"] = np.nan
+            row["Netto Median"] = row["Netto p95"] = row["HBEFA-Klasse"] = np.nan
         rows.append(row)
     return pd.DataFrame(rows)
 
@@ -617,6 +636,7 @@ COLUMNS = [
     ("an Bahnbrücken p95", "{:.2f}"),
     ("Netto Median", "{:.2f}"),
     ("Netto p95", "{:.2f}"),
+    ("HBEFA-Klasse", "{:.1f} %"),
     ("Abdeckung", "{:.0f} %"),
 ]
 
@@ -641,7 +661,9 @@ def to_markdown(results: dict[int, pd.DataFrame], truth: pd.DataFrame, uncert_ch
            "- **Scheinsteil:** wahr ≤ 3 %, geschätzt ≥ 6 %.",
            "- **steil erhalten:** Schätzung / Wahrheit auf wirklich steilen Ways (Median). 100 % ist ideal, darunter wird abgeflacht.",
            "- **an Bahnbrücken p95:** Fehler auf Ways bis 30 m vor oder hinter den Bahnbrücken (Buckel im Höhenmodell unter dem Deck, teils echte Senken).",
-           "- **Netto:** Fehler der Steigung mit Vorzeichen von Ende zu Ende, wie MATSims `gradient`.\n"]
+           "- **Netto:** Fehler der Steigung mit Vorzeichen von Ende zu Ende, wie MATSims `gradient`.",
+           "- **HBEFA-Klasse:** Längenanteil der Ways, deren Netto-Steigung in derselben HBEFA-Klasse liegt "
+           "wie die wahre (0, ±2, ±4, ±6 %, Grenzen bei 1, 3 und 5 %). Damit rechnen Emissionsmodelle.\n"]
     for zoom, df in results.items():
         out.append(f"### Zoom {zoom}\n")
         out.append("| " + " | ".join(c for c, _ in COLUMNS) + " |")

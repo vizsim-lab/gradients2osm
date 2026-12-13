@@ -2,7 +2,8 @@ name: Benchmark
 
 # Rechnet eine Stadt mit mehreren Glättungs-Verfahren (Whittaker mit/ohne
 # Netzkontext, Netzglättung mit/ohne Trend und mit Krümmung, Trend allein,
-# Valhalla-artig, roh; z13/z14/z15, optional Sonny-DTM), vergleicht sie in einer
+# Valhalla nachgebaut, grob 60 m, roh, Endpunkt wie MATSim heute; z13/z14/z15,
+# optional Sonny-DTM), vergleicht sie in einer
 # Rangliste, prüft sie (bei Berlin) zusätzlich an einem synthetischen Testgebiet
 # mit bekannter Wahrheit und listet kurze, steile Ways. Der Bericht steht in der
 # Job-Summary und – bei Pull Requests – als Kommentar am PR.
@@ -40,7 +41,7 @@ env:
   DEM_BASE: ${{ vars.DEM_BASE || 'https://download.mapterhorn.com/' }}
   PMTILES_CLI_VERSION: 1.31.2
   # Glättungs-Varianten (network_smoothing.py): alle auf z14, die wichtigsten auch auf z13/z15
-  VARIANTEN_ALLE: netz10_ohne_trend,netz15_ohne_trend,netz30_ohne_trend,netz15,netz15_sigma300,netz30,netzk80,netzk60,netzk40,trend25,valhalla,roh
+  VARIANTEN_ALLE: netz10_ohne_trend,netz15_ohne_trend,netz30_ohne_trend,netz15,netz15_sigma300,netz30,netzk80,netzk60,netzk40,trend25,valhalla,grob60,roh
   VARIANTEN_ZOOM: netz15_ohne_trend,netz30_ohne_trend,netz15,netz30,netzk80,valhalla,roh
 
 jobs:
@@ -222,9 +223,10 @@ jobs:
           ARGS=(--run "z14:wh=output/z14.parquet" --run "z14:wh_ohne_netz=output/z14_ohne_netz.parquet"
                 --run "z14:wh40=output/z14_wh40.parquet" --run "z14:wh_ohne_unterf=output/z14_ohne_unterf.parquet")
           for v in ${VARIANTEN_ALLE//,/ }; do ARGS+=(--run "z14:$v=output/z14.parquet#$v"); done
-          ARGS+=(--run "z14:sg=output/z14.parquet#sg")
+          ARGS+=(--run "z14:sg=output/z14.parquet#sg" --run "z14:endpunkt=output/z14.parquet#endpunkt")
           for z in 13 15; do
-            ARGS+=(--run "z$z:wh=output/z$z.parquet" --run "z$z:sg=output/z$z.parquet#sg")
+            ARGS+=(--run "z$z:wh=output/z$z.parquet" --run "z$z:sg=output/z$z.parquet#sg"
+                   --run "z$z:endpunkt=output/z$z.parquet#endpunkt")
             for v in ${VARIANTEN_ZOOM//,/ }; do ARGS+=(--run "z$z:$v=output/z$z.parquet#$v"); done
           done
           uv run python compare_variants.py --rangliste "${ARGS[@]}" --markdown output/rangliste.md

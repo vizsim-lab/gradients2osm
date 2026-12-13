@@ -243,6 +243,7 @@ CANDIDATE_LABELS = {
     "wh40": "Whittaker 40 m + Netzkontext",
     "wh_ohne_unterf": "Robust heute ohne Unterführungs-Erkennung",
     "sg": "Savitzky-Golay (alt, „Geglättet“)",
+    "endpunkt": "Endpunkt (wie MATSim heute)",
 }
 
 
