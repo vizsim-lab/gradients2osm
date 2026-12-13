@@ -37,6 +37,9 @@ GAP2 = dict(lon=(13.4135, 13.4145), lat=(52.48003, 52.48075), depth_m=8.0)
 # (e) Trog mit senkrechten Wänden (Unterführung): ein kurzer Way läuft 2 m
 #     neben der Westwand entlang – das Profil hängt davon ab, wo genau er liegt.
 TROUGH = dict(lon=(13.4185, 13.4195), lat=(52.4875, 52.4882), depth_m=6.0)
+# (f) Buckel im DGM unter einer Bahnbrücke: das DGM interpoliert unter dem Deck
+#     zwischen den Dammschultern, die Straße darunter ist in Wahrheit eben.
+RAIL_HUMP = dict(lon=13.3750, lat=52.5000, height_m=3.0, sigma_m=6.0)
 
 
 def terrain(lon: np.ndarray, lat: np.ndarray, rng: np.random.Generator | None = None,
@@ -58,6 +61,9 @@ def terrain(lon: np.ndarray, lat: np.ndarray, rng: np.random.Generator | None = 
     in_trough = ((lon >= TROUGH["lon"][0]) & (lon <= TROUGH["lon"][1])
                  & (lat >= TROUGH["lat"][0]) & (lat <= TROUGH["lat"][1]))
     h = h - np.where(in_trough, TROUGH["depth_m"], 0.0)
+    dx = (lon - RAIL_HUMP["lon"]) * M_PER_DEG_LON
+    dy = (lat - RAIL_HUMP["lat"]) * M_PER_DEG_LAT
+    h = h + RAIL_HUMP["height_m"] * np.exp(-(dx * dx + dy * dy) / (2.0 * RAIL_HUMP["sigma_m"] ** 2))
     if rng is not None and noise_m > 0:
         h = h + rng.normal(0.0, noise_m, size=h.shape)
     return h
@@ -343,3 +349,56 @@ def make_pbf_grid(path: Path, bbox=(13.388, 52.486, 13.402, 52.494), block_m: fl
         for i, refs, tags in ways:
             w.add_way(mutable.Way(id=i, nodes=refs, tags=tags, version=1))
     return len(ways)
+
+
+def make_pbf_underpass(path: Path) -> dict[str, int]:
+    """
+    (f) Straße unter einer Bahnbrücke mit Buckel im DGM, in drei Ways geteilt
+    (der mittlere liegt unter der Brücke); eine Straße unter einer
+    Fußgängerbrücke im ebenen Gelände; eine Straße, die an eine Straßenbrücke
+    anschließt (gemeinsamer Knoten, also keine Unterführung).
+    """
+    import osmium
+    from osmium.osm import mutable
+
+    nodes: list[tuple[int, float, float]] = []
+    ways: list[tuple[int, list[int], dict]] = []
+    nid = [12000]
+
+    def node(lon, lat):
+        nid[0] += 1
+        nodes.append((nid[0], float(lon), float(lat)))
+        return nid[0]
+
+    dlon = 1.0 / M_PER_DEG_LON
+    dlat = 1.0 / M_PER_DEG_LAT
+    # Die Bahn kreuzt 9 m östlich der Mitte des kurzen Ways: wie in OSM liegt
+    # die Teilung selten mittig unter der Brücke
+    lon0, lat0 = RAIL_HUMP["lon"] - 9.0 * dlon, RAIL_HUMP["lat"]
+    # Straße West-Ost durch den Buckel: -60…-15, -15…+15, +15…+60 m
+    xs = [-60, -45, -30, -15, -5, 5, 15, 30, 45, 60]
+    ids = {x: node(lon0 + x * dlon, lat0) for x in xs}
+    ways.append((301, [ids[x] for x in (-60, -45, -30, -15)], {"highway": "secondary", "name": "West"}))
+    ways.append((302, [ids[x] for x in (-15, -5, 5, 15)], {"highway": "secondary", "name": "unter der Bahn"}))
+    ways.append((303, [ids[x] for x in (15, 30, 45, 60)], {"highway": "secondary", "name": "Ost"}))
+    # Bahnbrücke Nord-Süd, ohne gemeinsamen Knoten
+    ways.append((304, [node(RAIL_HUMP["lon"], lat0 + y * dlat) for y in (-30, -10, 10, 30)],
+                 {"railway": "rail", "bridge": "yes", "layer": "1"}))
+    # Fußgängerbrücke über eine Straße im ebenen Gelände
+    lon1 = lon0 + 300 * dlon
+    ways.append((305, [node(lon1 + x * dlon, lat0) for x in (-40, -20, 0, 20, 40)], {"highway": "residential", "name": "unter Steg"}))
+    ways.append((306, [node(lon1, lat0 + y * dlat) for y in (-15, 0, 15)], {"highway": "footway", "bridge": "yes", "layer": "1"}))
+    # Straße endet an einer Straßenbrücke (gemeinsamer Knoten): keine Unterführung
+    lon2 = lon0 + 500 * dlon
+    shared = node(lon2, lat0)
+    ways.append((307, [node(lon2 - 40 * dlon, lat0), node(lon2 - 20 * dlon, lat0), shared], {"highway": "tertiary", "name": "Zufahrt"}))
+    ways.append((308, [shared, node(lon2 + 30 * dlon, lat0)], {"highway": "tertiary", "bridge": "yes", "layer": "1"}))
+
+    if path.exists():
+        path.unlink()
+    with osmium.SimpleWriter(str(path)) as w:
+        for i, lo, la in sorted(nodes):
+            w.add_node(mutable.Node(id=i, location=(lo, la), version=1))
+        for i, refs, tags in ways:
+            w.add_way(mutable.Way(id=i, nodes=refs, tags=tags, version=1))
+    return {"west": 301, "under": 302, "east": 303, "steg": 305, "zufahrt": 307}
