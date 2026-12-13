@@ -4,13 +4,17 @@
 # Run-Übersicht, ohne die Logs öffnen zu müssen).
 #
 #   pipeline/fetch.sh <url> <zieldatei>
+#
+# FETCH_ATTEMPTS (Default 4): Versuche; FETCH_ON_FAIL=warning meldet ein
+# endgültiges Scheitern nur als Warnung (wenn es noch eine Ersatzquelle gibt).
 
 set -uo pipefail
 
 url="$1"
 out="$2"
 rc=0
-for attempt in 1 2 3 4; do
+attempts="${FETCH_ATTEMPTS:-4}"
+for attempt in $(seq 1 "$attempts"); do
   # --speed-limit/--speed-time: hängende Verbindungen (< 20 kB/s über 60 s) abbrechen und neu versuchen
   stats=$(curl -fsSL --connect-timeout 30 --speed-limit 20000 --speed-time 60 \
       --retry 3 --retry-connrefused --retry-delay 10 \
@@ -22,7 +26,7 @@ for attempt in 1 2 3 4; do
     exit 0
   fi
   echo "Versuch $attempt für $url fehlgeschlagen (curl exit $rc)" >&2
-  sleep $((attempt * 15))
+  [ "$attempt" -lt "$attempts" ] && sleep $((attempt * 15))
 done
-echo "::error title=Download fehlgeschlagen::$url (curl exit $rc)"
+echo "::${FETCH_ON_FAIL:-error} title=Download fehlgeschlagen::$url (curl exit $rc)"
 exit 1

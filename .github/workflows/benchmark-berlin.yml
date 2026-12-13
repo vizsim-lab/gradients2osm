@@ -30,6 +30,13 @@ permissions:
 
 env:
   DEM_BASE: ${{ vars.DEM_BASE || 'https://download.mapterhorn.com/' }}
+  # Berlin-Extrakt: Geofabrik, sonst der Spiegel von openstreetmap.fr (gleicher Zuschnitt
+  # nach Landesgrenze); BBBike nur im Notfall, dessen Ausschnitt ist größer
+  OSM_BERLIN_QUELLEN: >-
+    https://download.geofabrik.de/europe/germany/berlin/berlin-latest.osm.pbf
+    https://download.openstreetmap.fr/extracts/europe/germany/berlin-latest.osm.pbf
+    https://download.openstreetmap.fr/extracts/europe/germany/berlin.osm.pbf
+  OSM_BERLIN_NOTFALL: https://download.bbbike.org/osm/bbbike/Berlin/Berlin.osm.pbf
   PMTILES_CLI_VERSION: 1.31.2
   # Glättungs-Varianten (network_smoothing.py): alle auf z14, die wichtigsten auch auf z13/z15
   VARIANTEN_ALLE: netz10_ohne_trend,netz15_ohne_trend,netz30_ohne_trend,netz15,netz15_sigma300,netz30,trend25,valhalla,roh
@@ -75,20 +82,27 @@ jobs:
           key: osm-berlin-${{ steps.woche.outputs.kw }}
           restore-keys: osm-berlin-
 
-      - name: OSM Berlin (Geofabrik)
+      - name: OSM Berlin (Geofabrik, sonst Spiegel)
         env:
           CACHE_HIT: ${{ steps.osm-cache.outputs.cache-hit }}
         run: |
           mkdir -p input output
           if [ "$CACHE_HIT" = "true" ]; then
-            echo "::notice title=OSM::Stand dieser Woche aus dem Cache"
-          elif pipeline/fetch.sh https://download.geofabrik.de/europe/germany/berlin/berlin-latest.osm.pbf input/berlin.neu.osm.pbf; then
+            quelle="Cache dieser Woche"
+          elif url=$(pipeline/fetch_first.sh input/berlin.neu.osm.pbf $OSM_BERLIN_QUELLEN); then
             mv input/berlin.neu.osm.pbf input/berlin.osm.pbf
+            quelle="$url"
           elif [ -f input/berlin.osm.pbf ]; then
-            echo "::warning title=OSM::Geofabrik nicht erreichbar, nehme den letzten Stand aus dem Cache"
+            quelle="älterer Stand aus dem Cache"
+            echo "::warning title=OSM::Keine Quelle erreichbar, nehme den letzten Stand aus dem Cache"
+          elif url=$(pipeline/fetch_first.sh input/berlin.osm.pbf "$OSM_BERLIN_NOTFALL"); then
+            quelle="$url (größerer Ausschnitt um Berlin, Zahlen nicht direkt vergleichbar)"
+            echo "::warning title=OSM::Notfall-Quelle BBBike – größerer Ausschnitt um Berlin"
           else
             exit 1
           fi
+          echo "::notice title=OSM::$quelle"
+          echo "<sub>OSM: $quelle</sub>" > output/osm_quelle.md
           # Straßen plus alle Brücken (Bahn, Wege, Flächen): für die Erkennung von Unterführungen
           osmium tags-filter input/berlin.osm.pbf w/highway w/bridge w/man_made=bridge \
             -o input/highways.osm.pbf --overwrite
@@ -207,6 +221,8 @@ jobs:
             echo "### Rechenzeit"
             echo
             cat output/zeiten.md
+            echo
+            cat output/osm_quelle.md
             echo
             echo "<sub>Lauf: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID} · Commit ${GITHUB_SHA::7}</sub>"
           } > output/benchmark.md
