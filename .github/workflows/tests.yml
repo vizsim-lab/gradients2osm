@@ -24,3 +24,7 @@ jobs:
 
       - name: Tests (inkl. End-to-end mit synthetischen Daten und manby-MLT-Build)
         run: uv run pytest -q
+
+      # Reine JS-Logik der Viz (Analyse-Modus), ohne Browser und ohne Pakete
+      - name: Viz-Tests (node --test)
+        run: node --test viz/tests/*.test.mjs

@@ -219,7 +219,11 @@ In der Viz:
 - Ways ohne Wert in der gewählten Metrik sind **grau** statt als 0 % eingefärbt.
 - Ways mit `grade_uncert_pct` ab 2 Prozentpunkten (`UNCERTAIN_MIN_PCT` in `viz/js/state/appState.js`) sind **gestrichelt** und blasser. In der Legende lassen sie sich auch ausblenden oder normal zeichnen; das Panel zeigt beim Überfahren „± x %“.
 - Tragen die Kacheln Glättungs-Varianten (`--varianten`, im Workflow „Steigungen rechnen“ das Feld `varianten`), erscheint unter den Metriken die Auswahl **„Variante zum Vergleich“**. Unter der Auswahl steht zu jeder Metrik und Variante eine kurze Methodik; beim Überfahren listet das Panel die Werte aller Varianten. Die Varianten liest die Viz aus den Feldern im PMTiles-Header.
-- Das Live-Profil nutzt Mapterhorn z14 bilinear, also dieselbe Stufe wie die Pipeline.
+- Das Live-Profil nutzt Mapterhorn z14 bilinear, also dieselbe Stufe wie die Pipeline, und tastet bis 1,5 km Länge wie die Pipeline alle 5 m ab. Was die Pipeline ohne DGM gerechnet hat (unter Brücken, am Brückenanschluss, interpolierte Zufahrten; Spalte `dem_masked_iv`), ist im Profil grau schraffiert.
+- **Analyse** (Akkordeon oben im Panel) zum Aufspüren systematischer Fehler im Kartenausschnitt:
+  - *Steilste kurze:* die 15 steilsten kurzen Wege in der Kenngröße, nach der die Karte gefärbt ist (Länge und Schwelle wählbar), dazu die Fehlerbilder der Kandidaten als Filter mit Anzahl: unter Bahnbrücke, unter anderer Brücke, an Brücke/Tunnel, Brücke/Tunnel, unsicher, verankert, ohne Auffälligkeit.
+  - *Größte Abweichung:* wo zwei Kenngrößen oder Varianten am weitesten auseinanderliegen.
+  - Ein Klick zoomt hin und pinnt den Weg samt Profil; die Leiste unter dem Kopf geht mit ‹ › durch die Liste. Die Liste folgt der Karte, bis ein Eintrag angeklickt wird, und bleibt dann stehen; ↻ holt den aktuellen Ausschnitt. Unter Zoom 13 fehlen kleinere Straßen in den Kacheln, die Liste sagt das dazu.
 - `?pmtiles=<url>` (auch mehrere, kommagetrennt) zeigt beliebige Archive an, z. B. ein frisch gebautes Tileset aus dem Bucket.
 
 ## GitHub Actions
@@ -256,6 +260,7 @@ Die Runner für öffentliche Repos haben 4 vCPU, 16 GB RAM und 14 GB SSD bei max
 - `network_smoothing.py` – die Glättungs-Varianten (Netzglättung, Trend, Valhalla-artig, roh).
 - `pipeline/` – Helfer für die Workflows (Regionsliste, Mapterhorn-Archive, Zusammenführen).
 - `uv run pytest` – Tests; `tests/synthetic.py` erzeugt Terrarium-PMTiles und ein PBF mit Brücke.
+- `node --test viz/tests/*.test.mjs` – Tests der reinen JS-Logik der Viz (Analyse), ohne Browser und ohne Pakete.
 
 ## Lizenz / Hinweise
 

@@ -1,31 +1,6 @@
 import { renderHeightgraph } from './heightgraph.js';
 import { GRADIENT_METRICS, UNCERTAIN_MIN_PCT } from '../state/appState.js';
-
-// underpass_kind aus way_gradients.py (Brücke über dem Way)
-const UNDERPASS_LABELS = {
-  Bahn: 'Bahnbrücke',
-  'Straße': 'Straßenbrücke',
-  Weg: 'Fuß-/Radwegbrücke',
-  sonstige: 'Brücke',
-};
-
-const HIGHWAY_LABELS = {
-  motorway: 'Autobahn',
-  trunk: 'Schnellstraße',
-  primary: 'Hauptstraße',
-  secondary: 'Verbindungsstraße',
-  tertiary: 'Verbindungsstraße',
-  residential: 'Wohnstraße',
-  service: 'Erschließungsstraße',
-  living_street: 'Spielstraße',
-  unclassified: 'Sonstige Straße',
-  pedestrian: 'Fußgängerzone',
-  footway: 'Fußweg',
-  cycleway: 'Radweg',
-  path: 'Pfad',
-  track: 'Wirtschaftsweg',
-  steps: 'Treppe',
-};
+import { HIGHWAY_LABELS, underpassLabel } from '../state/labels.js';
 
 const SLOPE_BUCKETS = [
   { id: 1, label: '2–4 %', cls: 'slope-1' },
@@ -155,6 +130,7 @@ function cacheDom() {
     descentSummary: document.getElementById('descent-summary'),
     liveSamples: document.getElementById('live-samples'),
     liveLengthWarning: document.getElementById('live-length-warning'),
+    maskNote: document.getElementById('profile-mask-note'),
     storeGain: document.getElementById('store-gain'),
     storeLoss: document.getElementById('store-loss'),
     storeLength: document.getElementById('store-length'),
@@ -413,6 +389,7 @@ function renderLiveSection(dom, rendered, state) {
       dom.empty.hidden = false;
       dom.summary.hidden = true;
       dom.canvasShell.hidden = true;
+      if (dom.maskNote) dom.maskNote.hidden = true;
       rendered.profileMode = 'loading';
       rendered.profileSegmentId = undefined;
     }
@@ -425,6 +402,7 @@ function renderLiveSection(dom, rendered, state) {
       dom.empty.hidden = false;
       dom.summary.hidden = true;
       dom.canvasShell.hidden = true;
+      if (dom.maskNote) dom.maskNote.hidden = true;
       rendered.profileMode = 'error';
       rendered.profileErrorMessage = state.profileError;
       rendered.profileSegmentId = undefined;
@@ -446,6 +424,7 @@ function renderLiveSection(dom, rendered, state) {
       dom.descentSummary.textContent = formatHeight(stats.descentMeters);
       dom.liveSamples.textContent = String(state.profileData.samples?.length ?? 0);
       updateLiveLengthWarning(dom, state, stats);
+      if (dom.maskNote) dom.maskNote.hidden = !(state.profileData.masked?.length > 0);
 
       rendered.profileMode = 'data';
       rendered.profileSegmentId = segmentId;
@@ -467,6 +446,7 @@ function renderLiveSection(dom, rendered, state) {
     dom.empty.hidden = true;
     dom.summary.hidden = true;
     dom.canvasShell.hidden = true;
+    if (dom.maskNote) dom.maskNote.hidden = true;
     rendered.profileMode = 'empty';
     rendered.profileSegmentId = undefined;
     rendered.profileErrorMessage = undefined;
@@ -535,7 +515,7 @@ function renderSegmentMeta(container, props) {
   if (props.is_bridge_or_tunnel) chips.appendChild(makeChip('Brücke/Tunnel'));
   if (props.is_bridge_adjacent) chips.appendChild(makeChip('Brücke benachbart'));
   if (props.underpass_kind) {
-    const chip = makeChip(`unter ${UNDERPASS_LABELS[props.underpass_kind] ?? 'Brücke'}`);
+    const chip = makeChip(underpassLabel(props.underpass_kind));
     chip.title = 'Unterführung: Das Stück unter dem Brückendeck zählt nicht, '
       + 'weil das Höhenmodell dort zwischen den Widerlagern interpoliert.';
     chips.appendChild(chip);

@@ -16,6 +16,7 @@ import {
   buildRouteFromSegments,
   orientAgainstTail,
 } from '../elevation/routeBuilder.js';
+import { parseIntervals, placeIntervals } from '../analysis/analysisData.js';
 
 const HOVER_DEBOUNCE_MS = 60;
 
@@ -293,6 +294,104 @@ export function setupSegmentHover({ map, appState, mapterhornClient }) {
       map.triggerRepaint();
     }
   });
+
+  // ── Von außen pinnen (Analyse-Liste): hinzoomen, dann wie ein Klick ─────
+  async function pinWay({ regionId, osmId, properties, bbox }) {
+    if (bbox) {
+      const panel = document.getElementById('routing-panel');
+      const rect = panel && !panel.classList.contains('is-collapsed') ? panel.getBoundingClientRect() : null;
+      const canvasRect = canvas.getBoundingClientRect();
+      // Panel rechts über der Karte: so viel Rand lassen, dass der Weg daneben liegt
+      const right = rect && rect.left > canvasRect.left + canvasRect.width / 2
+        ? Math.min(canvasRect.width / 2, canvasRect.right - rect.left + 40)
+        : 60;
+      map.fitBounds([[bbox[0], bbox[1]], [bbox[2], bbox[3]]], {
+        padding: { top: 80, bottom: 80, left: 60, right },
+        maxZoom: 17,
+        duration: 600,
+      });
+      await waitForIdle(map);
+    }
+    const state = appState.getState();
+    const alreadySolo = state.pinnedSegments.length === 1 && state.pinnedSegments[0].osmId === osmId;
+    if (alreadySolo) return;
+    const fallback = findSourceFeature(map, regionId, osmId);
+    const coordinates = getStitchedWayCoordinates(map, regionId, osmId, fallback);
+    appState.pinFeature({
+      osmId,
+      regionId,
+      properties: { ...(properties ?? fallback?.properties ?? {}) },
+      coordinates,
+      reversed: false,
+    });
+    if (pendingTimer !== null) {
+      clearTimeout(pendingTimer);
+      pendingTimer = null;
+    }
+    startProfileRequest();
+  }
+
+  return { pinWay };
+}
+
+function waitForIdle(map, timeoutMs = 5000) {
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      resolve();
+    };
+    map.once('idle', finish);
+    setTimeout(finish, timeoutMs);
+    map.triggerRepaint();
+  });
+}
+
+// Geometrie aus den geladenen Kacheln, auch wenn der Way gerade nicht
+// gezeichnet wird (Filter der Legende, unsichere ausgeblendet).
+function findSourceFeature(map, regionId, osmId) {
+  const sourceId = `gradients-${regionId}`;
+  if (!map.getSource(sourceId)) return null;
+  let best = null;
+  let bestLength = -1;
+  for (const f of map.querySourceFeatures(sourceId, { sourceLayer: 'ways' })) {
+    if (Number(f.properties?.osm_id) !== Number(osmId)) continue;
+    const coords = extractLineCoordinates(f);
+    if (coords.length > bestLength) {
+      best = f;
+      bestLength = coords.length;
+    }
+  }
+  return best;
+}
+
+// Abschnitte, die die Pipeline ohne DGM gerechnet hat (dem_masked_iv), auf
+// der Strecke des Profils – grau im Höhenprofil.
+function maskedBands(segments, route, totalDistanceMeters) {
+  const bands = [];
+  segments.forEach((seg, i) => {
+    const props = seg.properties ?? {};
+    const intervals = parseIntervals(props.dem_masked_iv);
+    if (!intervals.length) return;
+    const drawn = route ? route.segmentLengthsMeters[i] : totalDistanceMeters;
+    bands.push(...placeIntervals(intervals, {
+      pipelineLength: Number(props.length_m),
+      drawnLength: drawn,
+      offset: route ? route.cumulativeStartsMeters[i] : 0,
+      reversed: Boolean(seg.reversed),
+    }));
+  });
+  return bands;
+}
+
+// Wie die Pipeline alle 5 m abtasten, solange das Profil nicht zu lang wird.
+function sampleLikePipeline(coordinates) {
+  const first = samplePolyline(coordinates);
+  if (first.totalDistanceMeters > 0 && first.totalDistanceMeters <= 1500) {
+    return samplePolyline(coordinates, { spacingMeters: 5 });
+  }
+  return first;
 }
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -320,7 +419,7 @@ async function requestRouteProfile({ appState, mapterhornClient, segments, signa
     return;
   }
 
-  const { samples, totalDistanceMeters } = samplePolyline(route.coordinates);
+  const { samples, totalDistanceMeters } = sampleLikePipeline(route.coordinates);
   if (samples.length < 2 || totalDistanceMeters <= 0) {
     appState.setProfileError(routeKey(segments), 'Keine Liniengeometrie zum Auswerten.');
     return;
@@ -343,6 +442,7 @@ async function requestRouteProfile({ appState, mapterhornClient, segments, signa
         segmentLengthsMeters: route.segmentLengthsMeters,
         cumulativeStartsMeters: route.cumulativeStartsMeters,
       },
+      masked: maskedBands(segments, route, totalDistanceMeters),
     });
   } catch (error) {
     if (error?.name === 'AbortError') return;
@@ -355,7 +455,7 @@ async function requestSingleProfile({ appState, mapterhornClient, feature, signa
   const coordinates = feature.coordinates && feature.coordinates.length > 0
     ? feature.coordinates
     : [];
-  const { samples, totalDistanceMeters } = samplePolyline(coordinates);
+  const { samples, totalDistanceMeters } = sampleLikePipeline(coordinates);
 
   if (samples.length < 2 || totalDistanceMeters <= 0) {
     appState.setProfileError(feature.osmId, 'Keine Liniengeometrie zum Auswerten.');
@@ -373,6 +473,7 @@ async function requestSingleProfile({ appState, mapterhornClient, feature, signa
       elevations: result.elevations,
       stats,
       properties: feature.properties,
+      masked: maskedBands([feature], null, totalDistanceMeters),
     });
   } catch (error) {
     if (error?.name === 'AbortError') return;
