@@ -127,3 +127,56 @@ def test_valhalla_zeroes_short_ways_and_names_parse():
     assert parse_variant("netz30_ohne_trend").sigma is None
     with pytest.raises(ValueError):
         parse_variant("quatsch")
+
+
+def dip(x, y):
+    """Senke: flacher Boden ±6 m um x = 150, Rampen mit 5 % bis ±60 m (2,7 m tief)."""
+    d = np.clip(np.abs(np.asarray(x, dtype=float) - 150.0), 6.0, 60.0)
+    return 40.0 + 0.05 * (d - 60.0)
+
+
+def test_curvature_variant_fills_a_gap_like_the_data_would():
+    # Unter einer Brücke (±20 m um den Boden) keine Messwerte. Die Krümmungsvariante
+    # setzt die Rampen in die Lücke fort und kommt dem Ergebnis ohne Lücke nahe; die
+    # Netzglättung erster Ordnung überbrückt gerade und flacht die Senke ab.
+    def run(gap: bool):
+        way = straight(0, 0, 300, 0, dip)
+        if gap:
+            way.w = np.where(np.abs(way.s - 150.0) <= 20.0, 0.0, 1.0)
+        g = NetworkGraph()
+        g.add_way(way)
+        v, sq = g.way_seq[0]
+        z1, i1 = g.solve(15.0, None)
+        zk, ik = g.solve_curvature(80.0)
+        assert i1["converged"] and ik["converged"]
+        return {k: profile_metrics(sq, z[v], way.length)["gradient"] for k, z in (("netz", z1), ("netzk", zk))}
+
+    full, gapped = run(False), run(True)
+    # Wahrheit: 2 × 2,7 m auf 300 m = 1,8 %. Beide glätten (80 m bzw. ℓ 15 m), die
+    # Lücke kostet die Krümmungsvariante aber deutlich weniger
+    loss_netz = full["netz"] - gapped["netz"]
+    loss_netzk = full["netzk"] - gapped["netzk"]
+    assert loss_netzk < 0.7 * loss_netz
+    assert gapped["netzk"] > 1.4 * gapped["netz"]
+
+
+def test_curvature_variant_plane_bridge_and_straight_continuation():
+    # Zwei Ways auf einer schiefen Ebene, dazwischen eine Brücke: alles bleibt die Ebene
+    a = straight(0, 0, 100, 0, plane, connectors=[(1, 1.0)])
+    b = WayProfile(length=60.0, connectors=[(1, 0.0, 100.0, 0.0), (2, 60.0, 160.0, 0.0)], structure=True,
+                   ends_xy=(100.0, 0.0, 160.0, 0.0))
+    c = straight(160, 0, 300, 0, plane, connectors=[(2, 0.0)])
+    g = NetworkGraph()
+    for w in (a, b, c):
+        g.add_way(w)
+    z, info = g.solve_curvature(80.0)
+    assert info["converged"]
+    assert np.allclose(z, plane(np.asarray(g.vx), np.asarray(g.vy)), atol=1e-3)
+    # über beide Brückenenden läuft der Krümmungsterm gerade weiter
+    *_, h1, _ = g.curvature_triplets()
+    assert info["triplets"] == h1.size and h1.size >= (len(a.s) - 2) + (len(c.s) - 2) + 2
+
+
+def test_parse_curvature_variant():
+    v = parse_variant("netzk80")
+    assert v.art == "netzk" and v.ell == 80.0 and "Krümmung" in v.label

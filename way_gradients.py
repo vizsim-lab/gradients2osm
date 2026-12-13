@@ -1188,13 +1188,19 @@ def compute_variants(
     for v in variants:
         t1 = time.perf_counter()
         results: list[dict | None] = [None] * len(profiles)
-        if v.art == "netz":
-            trend = grids[v.sigma].at(vx, vy) if v.sigma is not None else None
-            z, info = graph.solve(v.ell, trend)
+        if v.art in ("netz", "netzk"):
+            if v.art == "netz":
+                trend = grids[v.sigma].at(vx, vy) if v.sigma is not None else None
+                z, info = graph.solve(v.ell, trend)
+            else:
+                z, info = graph.solve_curvature(v.ell)
             for k, pr in enumerate(profiles):
                 seq_v, seq_s = graph.way_seq[seq_of[k]]
                 results[k] = profile_metrics(seq_s, z[seq_v], pr.length)
             extra = f", {info['iterations']} CG-Schritte" + ("" if info["converged"] else ", NICHT konvergiert")
+            if "triplets" in info:
+                extra += f", {info['triplets']:,} Tripel"
+
         else:
             t_vertex = grids[v.sigma].at(vx, vy) if v.art == "trend" else None
             for k, pr in enumerate(profiles):

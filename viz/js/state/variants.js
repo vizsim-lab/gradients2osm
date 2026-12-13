@@ -1,9 +1,9 @@
 // Glättungs-Varianten aus way_gradients.py --varianten (network_smoothing.py).
 // Die Kacheln tragen je Variante eine Spalte <name>_gradient_pct; hier stehen
 // Beschriftung und Methodik-Text dazu, abgeleitet aus dem Namen wie in Python
-// (parse_variant): netz15, netz30_ohne_trend, netz15_sigma300, trend25, valhalla, roh.
+// (parse_variant): netz15, netz30_ohne_trend, netz15_sigma300, netzk80, trend25, valhalla, roh.
 
-const VARIANT_COLUMN = /^((?:netz|trend)\d[\w.]*|valhalla|roh)_gradient_pct$/;
+const VARIANT_COLUMN = /^((?:netzk?|trend)\d[\w.]*|valhalla|roh)_gradient_pct$/;
 
 const fmt = (value) => String(Number(value)).replace('.', ',');
 
@@ -13,7 +13,19 @@ export function variantFromColumn(column) {
 }
 
 export function describeVariant(name) {
-  let m = /^netz(\d+(?:\.\d+)?)(?:_sigma(\d+(?:\.\d+)?))?(_ohne_trend)?$/.exec(name);
+  let m = /^netzk(\d+(?:\.\d+)?)$/.exec(name);
+  if (m) {
+    const cutoff = fmt(m[1]);
+    return {
+      label: `Netz mit Krümmung ${cutoff} m`,
+      rank: 5 + Number(m[1]) / 1000,
+      info: `Netzglättung über alle Messpunkte des ganzen Netzes wie „Netz“, jede Kreuzung hat genau eine Höhe. `
+        + `Ausgeglichen wird aber die Krümmung (wie bei „Robust“, Wellen unter etwa ${cutoff} m), nicht die Steigung: `
+        + 'Wo Messwerte fehlen – unter Brücken, an Brückenanschlüssen –, setzt sich die Steigung fort, '
+        + 'statt gerade überbrückt zu werden. Wege, die über eine Kreuzung gerade weiterlaufen, knicken nicht.',
+    };
+  }
+  m = /^netz(\d+(?:\.\d+)?)(?:_sigma(\d+(?:\.\d+)?))?(_ohne_trend)?$/.exec(name);
   if (m) {
     const ell = fmt(m[1]);
     if (m[3]) {
