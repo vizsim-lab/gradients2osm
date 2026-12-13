@@ -198,6 +198,7 @@ class NetworkGraph:
     # je Way: (Vertex-IDs entlang des Ways, Abstände)
     way_seq: list[tuple[np.ndarray, np.ndarray] | None] = field(default_factory=list)
     way_has_data: list[bool] = field(default_factory=list)
+    way_structure: list[bool] = field(default_factory=list)
 
     def _new_vertex(self, x: float, y: float) -> int:
         self.vx.append(float(x))
@@ -257,6 +258,7 @@ class NetworkGraph:
             self._edge(int(seq_v[k]), int(seq_v[k + 1]), float(seq_s[k + 1] - seq_s[k]), False)
         self.way_seq.append((seq_v, seq_s))
         self.way_has_data.append(bool(mass.sum() > 0))
+        self.way_structure.append(False)
 
     def _add_structure(self, p: WayProfile) -> None:
         pts: list[tuple[float, int]] = []
@@ -272,6 +274,7 @@ class NetworkGraph:
             self._edge(va, vb, sb - sa, True)
         self.way_seq.append((np.array([v for _, v in pts], dtype=np.int64), np.array([s for s, _ in pts], dtype=float)))
         self.way_has_data.append(False)
+        self.way_structure.append(bool(p.structure))
 
     # -- Lösen -------------------------------------------------------------
     def solve(self, ell: float, trend: np.ndarray | None, tol: float = 1e-10) -> tuple[np.ndarray, dict]:
@@ -339,7 +342,9 @@ class NetworkGraph:
     def curvature_triplets(self, straight_deg: float = STRAIGHT_DEG):
         """
         Tripel (a, b, c, h₁, h₂): drei aufeinanderfolgende Punkte eines Ways und,
-        über Knoten hinweg, zwei Ways, die fast gerade weiterlaufen.
+        über Knoten hinweg, zwei Ways, die fast gerade weiterlaufen. Nicht über
+        Brückenenden: Die Rampe davor soll die Brücke nicht verbiegen; sie läuft
+        als Gerade zwischen den Anschlusshöhen wie bei den anderen Verfahren.
         """
         nv = len(self.vx)
         vx = np.asarray(self.vx)
@@ -381,6 +386,8 @@ class NetworkGraph:
                     nc, wc, dc, uc, vc = units[j]
                     if wa == wc or da <= 1e-6 or dc <= 1e-6:
                         continue  # gleicher Way: steckt schon in den Tripeln oben
+                    if self.way_structure[wa] or self.way_structure[wc]:
+                        continue
                     if ua * uc + va * vc <= cos_lim:
                         xa.append(na)
                         xb.append(vtx)

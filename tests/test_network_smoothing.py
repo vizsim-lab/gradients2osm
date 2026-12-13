@@ -172,11 +172,24 @@ def test_curvature_variant_plane_bridge_and_straight_continuation():
     z, info = g.solve_curvature(80.0)
     assert info["converged"]
     assert np.allclose(z, plane(np.asarray(g.vx), np.asarray(g.vy)), atol=1e-3)
-    # über beide Brückenenden läuft der Krümmungsterm gerade weiter
+    # Tripel nur entlang der Ways, nicht über die Brückenenden
     *_, h1, _ = g.curvature_triplets()
-    assert info["triplets"] == h1.size and h1.size >= (len(a.s) - 2) + (len(c.s) - 2) + 2
+    assert info["triplets"] == h1.size == (len(a.s) - 2) + (len(c.s) - 2)
 
 
 def test_parse_curvature_variant():
     v = parse_variant("netzk80")
     assert v.art == "netzk" and v.ell == 80.0 and "Krümmung" in v.label
+
+
+def test_curvature_triplets_across_a_straight_junction():
+    # Eine Straße, in OSM am Knoten 1 geteilt: über den Knoten läuft der Krümmungsterm weiter
+    a = straight(0, 0, 100, 0, plane, connectors=[(1, 1.0)])
+    b = straight(100, 0, 200, 0, plane, connectors=[(1, 0.0)])
+    side = straight(100, 0, 100, 80, plane, connectors=[(1, 0.0)])  # rechtwinklig: kein Tripel
+    g = NetworkGraph()
+    for w in (a, b, side):
+        g.add_way(w)
+    *_, h1, _ = g.curvature_triplets()
+    inner = sum(len(w.s) - 2 for w in (a, b, side))
+    assert h1.size == inner + 1
