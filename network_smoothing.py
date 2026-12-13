@@ -121,8 +121,14 @@ class TrendGrid:
         # Rand: gaussian_filter reicht 4 σ weit; die Fortsetzung am Rand ist konstant,
         # das Raster muss daher weiter als 4 σ über das Netz hinausreichen
         margin = 5.0 * sigma
-        xs = np.arange(bbox[0] - margin, bbox[2] + margin + spacing, spacing)
-        ys = np.arange(bbox[1] - margin, bbox[3] + margin + spacing, spacing)
+        # Grid points on a fixed lattice (multiples of spacing): tiles of the
+        # network then sample the same points as one big grid and get the same
+        # trend. Shifted grids differ in the bilinear slope between the points,
+        # by several percent on steep slopes.
+        x0 = math.floor((bbox[0] - margin) / spacing) * spacing
+        y0 = math.floor((bbox[1] - margin) / spacing) * spacing
+        xs = x0 + spacing * np.arange(int(math.ceil((bbox[2] + margin - x0) / spacing)) + 1)
+        ys = y0 + spacing * np.arange(int(math.ceil((bbox[3] + margin - y0) / spacing)) + 1)
         vals = np.empty((ys.size, xs.size))
         band = max(1, int(1500.0 / spacing))
         for r0 in range(0, ys.size, band):
