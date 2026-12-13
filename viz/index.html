@@ -24,7 +24,7 @@
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <path d="M14 4l6 6-4 1-3 6-2-2-4 4-1-1 4-4-2-2 6-3 -1 -5z" fill="currentColor"/>
           </svg>
-          gepinnt
+          <span class="pin-indicator-text">gepinnt</span>
         </span>
         <button
           id="unpin-button"
@@ -141,7 +141,8 @@
       </details>
 
       <div id="routing-note" class="routing-note">
-        Fahre mit der Maus über ein Straßensegment für das Höhenprofil — Klick pinnt es, <kbd>Strg</kbd>+Klick hängt weitere an die Route. <kbd>ESC</kbd> löst alles.
+        <span class="hint-pointer">Fahre mit der Maus über ein Straßensegment für das Höhenprofil — Klick pinnt es, <kbd>Strg</kbd>+Klick hängt weitere an die Route. <kbd>ESC</kbd> löst alles.</span>
+        <span class="hint-touch">Tippe auf ein Straßensegment für das Höhenprofil, ✕&nbsp;oben löst es wieder. Mehrere Segmente zu einer Route verbinden geht am Rechner mit <kbd>Strg</kbd>+Klick.</span>
       </div>
 
       <div id="route-chips" class="route-chips" hidden>
@@ -261,6 +262,14 @@
         <button type="button" class="metric-picker-btn" data-metric="gradient_endpoint_pct">Endpunkt</button>
         <button type="button" class="metric-picker-btn" data-metric="gradient_wh_pct" title="Neu: gleichmäßig abgetastet, in Metern geglättet, Brücken interpoliert">Robust</button>
       </div>
+      <!-- Auf dem Handy eingeklappt: nur die Kenngröße bleibt stehen -->
+      <button type="button" id="map-controls-more" class="map-controls-more" aria-expanded="false"
+              aria-controls="map-controls-extra">
+        <span>Legende, Filter, Variante</span>
+        <span id="map-controls-more-state" class="map-controls-more-state"></span>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+      <div class="map-controls-extra" id="map-controls-extra">
       <label class="variant-picker" id="variant-picker" hidden>
         <span>Variante zum Vergleich</span>
         <select id="variant-select" aria-label="Glättungs-Variante">
@@ -330,6 +339,7 @@
             <span>Issues</span>
           </a>
         </div>
+      </div>
       </div>
     </div>
   </section>

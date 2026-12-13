@@ -79,6 +79,23 @@ function syncMetricInfo(metricId) {
 
 setupProfileView(appState);
 const segmentApi = setupSegmentHover({ map: mapApi.map, appState, mapterhornClient });
+
+// Handy: Legende, Filter und Variante unter einem Knopf; der Knopf zeigt, ob ein Filter greift
+const mapControls = document.querySelector('.panel-map-controls');
+const moreButton = document.getElementById('map-controls-more');
+const moreState = document.getElementById('map-controls-more-state');
+moreButton?.addEventListener('click', () => {
+  const open = mapControls.classList.toggle('is-open');
+  moreButton.setAttribute('aria-expanded', String(open));
+});
+if (filterText && moreState) {
+  const syncMoreState = () => {
+    const text = filterText.textContent.trim();
+    moreState.textContent = text && text !== 'alle Steigungen' ? `· ${text}` : '';
+  };
+  new MutationObserver(syncMoreState).observe(filterText, { childList: true, characterData: true, subtree: true });
+  syncMoreState();
+}
 setupAnalysisPanel({
   map: mapApi.map,
   appState,
