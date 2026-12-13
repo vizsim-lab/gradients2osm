@@ -40,7 +40,7 @@ env:
   DEM_BASE: ${{ vars.DEM_BASE || 'https://download.mapterhorn.com/' }}
   PMTILES_CLI_VERSION: 1.31.2
   # Glättungs-Varianten (network_smoothing.py): alle auf z14, die wichtigsten auch auf z13/z15
-  VARIANTEN_ALLE: netz10_ohne_trend,netz15_ohne_trend,netz30_ohne_trend,netz15,netz15_sigma300,netz30,netzk80,netzk40,trend25,valhalla,roh
+  VARIANTEN_ALLE: netz10_ohne_trend,netz15_ohne_trend,netz30_ohne_trend,netz15,netz15_sigma300,netz30,netzk80,netzk60,netzk40,trend25,valhalla,roh
   VARIANTEN_ZOOM: netz15_ohne_trend,netz30_ohne_trend,netz15,netz30,netzk80,valhalla,roh
 
 jobs:

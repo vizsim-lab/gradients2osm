@@ -45,6 +45,7 @@ def results(tmp_path_factory):
     return ids, {
         "an": run(tmp, dem, pbf, "an"),
         "aus": run(tmp, dem, pbf, "aus", "--unterfuehrungen", "aus"),
+        "varianten": run(tmp, dem, pbf, "varianten", "--varianten", "netzk80,netz15_ohne_trend"),
     }
 
 
@@ -121,6 +122,17 @@ def test_mostly_covered_way_is_interpolated_like_an_approach():
     task.under = ((40.0, 58.0),)
     stats["length_m"] = 100.0
     assert classify_way(stats, task, WhParams())[0] != "approach"
+
+
+def test_network_variants_interpolate_the_way_under_the_bridge(results):
+    # Wie Robust: Der Way unter der Bahnbrücke zählt nur mit seinen Knoten, also
+    # gerade zwischen den Nachbarn. Sein Rest-Profil an den Dammschultern würde
+    # sonst bei „Netz mit Krümmung“ als Rampe fortgesetzt. Wahr sind überall 2 %.
+    ids, runs = results
+    rows, _ = runs["varianten"]
+    for key in ("west", "under", "east"):
+        for col in ("gradient_wh_pct", "netzk80_gradient_pct", "netz15_ohne_trend_gradient_pct"):
+            assert float(rows[ids[key]][col]) == pytest.approx(2.0, abs=0.7), (key, col, rows[ids[key]][col])
 
 
 def test_masked_intervals_for_the_viz(results):
