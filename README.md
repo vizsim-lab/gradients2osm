@@ -239,6 +239,7 @@ In der Viz:
   - Bereich: *Kartenausschnitt* (die geladenen Kacheln) oder *ganze Region*, wenn neben den Kacheln eine `<name>.analyse.json` liegt; dann gelten deren Vorauswahl-Grenzen, die Liste weist darauf hin.
   - Ein Klick zoomt hin und pinnt den Weg samt Profil; die Leiste unter dem Kopf geht mit ‹ › durch die Liste. Im Ausschnitt folgt die Liste der Karte, bis ein Eintrag angeklickt wird, und bleibt dann stehen; ↻ holt den aktuellen Ausschnitt. Unter Zoom 13 fehlen kleinere Straßen in den Kacheln, die Liste sagt das dazu.
 - `?pmtiles=<url>` (auch mehrere, kommagetrennt) zeigt beliebige Archive an, z. B. ein frisch gebautes Tileset aus dem Bucket.
+- `?datensatz=<id>` wählt einen Datensatz der veröffentlichten Seite (`data/datasets.json`), z. B. `?datensatz=stuttgart_benchmark`. Dieselbe Auswahl steht im Kartenmenü unter „Datensatz“. Ohne Position in der URL springt die Karte auf die Ausdehnung des Datensatzes.
 
 ## GitHub Actions
 
@@ -247,6 +248,7 @@ In der Viz:
 | `tests.yml` | Unit- und End-to-end-Tests mit synthetischen Daten (inkl. manby-Build), bei jedem Push/PR. |
 | `gradients.yml` | Pro Region OSM-Extrakt → Mapterhorn-Ausschnitt → Steigungen → GeoParquet; dann zusammenführen, Grenz-Duplikate entfernen, MLT-PMTiles bauen, optional nach B2. Manuell (Regionen, Zoom, Name) oder monatlich für alle Länder. |
 | `benchmark.yml` | Eine Stadt mit allen Glättungs-Verfahren auf z13/z14/z15 (Städte in `pipeline/benchmark_staedte.json`: Berlin flach, Stuttgart hügelig), Rangliste, synthetisches Testgebiet, Ausreißer und OSM-Prüfung als Job-Summary und PR-Kommentar. Manuell (Stadt wählen) oder per Label am PR: `benchmark` für Berlin, `benchmark-stuttgart` für Stuttgart. |
+| `pages.yml` | „Karte veröffentlichen“: Viz aus `main` plus Kacheln auf GitHub Pages. Hauptdatensatz aus „Steigungen rechnen“ (mit `pages`), dazu je Stadt die Kacheln des jüngsten erfolgreichen Benchmarks mit allen Glättungs-Varianten (`pipeline/pages_collect.py`). Was online ist und kein neueres Artefakt hat, bleibt stehen. Läuft nach jedem Benchmark, wenn sich die Viz auf `main` ändert, und von Hand. |
 | `osm-cache.yml` | Hält den Berlin-Extrakt im Cache von `main` aktuell (montags, oder von Hand), damit PR-Benchmarks nicht von Geofabrik abhängen. |
 | `mirror-mapterhorn.yml` | Spiegelt einen Mapterhorn-Ausschnitt (Default Deutschland, z13–14) in den B2-Bucket. Erst mit `dry_run` die Größen ansehen. |
 

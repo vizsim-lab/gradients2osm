@@ -1,0 +1,83 @@
+name: Karte veröffentlichen
+
+# Baut die GitHub-Pages-Seite: die Viz aus main plus Kacheln
+# (pipeline/pages_collect.py). Hauptdatensatz ist der Lauf von „Steigungen
+# rechnen“, der diesen Workflow aufruft; dazu kommen je Stadt die Kacheln des
+# jüngsten erfolgreichen Benchmark-Laufs, mit allen Glättungs-Varianten. Was
+# schon online ist und kein neueres Artefakt hat, bleibt stehen.
+#
+# Läuft von selbst nach jedem erfolgreichen Benchmark und wenn sich die Viz
+# auf main ändert; von Hand über „Run workflow“.
+# In der Karte: Auswahl „Datensatz“ im Kartenmenü oder ?datensatz=stuttgart_benchmark
+
+on:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      hauptlauf:
+        description: Run-ID von „Steigungen rechnen“, deren Kacheln Hauptdatensatz werden
+        type: string
+        default: ''
+  workflow_run:
+    workflows: [Benchmark]
+    types: [completed]
+  push:
+    branches: [main]
+    paths:
+      - 'viz/**'
+      - 'pipeline/pages_collect.py'
+      - '.github/workflows/pages.yml'
+
+permissions:
+  contents: read
+  actions: read
+  pages: write
+  id-token: write
+
+jobs:
+  deploy:
+    if: ${{ github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - id: pages
+        uses: actions/configure-pages@v6
+
+      - name: Kacheln zusammenstellen
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HAUPTLAUF: ${{ inputs.hauptlauf }}
+          SITE: ${{ steps.pages.outputs.base_url }}
+        run: |
+          python3 pipeline/pages_collect.py --out viz/data --site "$SITE/" ${HAUPTLAUF:+--hauptlauf "$HAUPTLAUF"} \
+            > datasets.json
+          ls -la viz/data
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: viz
+
+      - id: deployment
+        uses: actions/deploy-pages@v5
+
+      - name: Links in die Zusammenfassung
+        env:
+          PAGE_URL: ${{ steps.deployment.outputs.page_url }}
+        run: |
+          python3 - <<'EOF' >> "$GITHUB_STEP_SUMMARY"
+          import json, os
+          url = os.environ["PAGE_URL"].rstrip("/") + "/"
+          print("### Karte\n")
+          for d in json.load(open("datasets.json")):
+              link = url if d["id"] == "haupt" else f"{url}?datensatz={d['id']}"
+              extra = f", PR #{d['pr']}" if d.get("pr") else ""
+              print(f"- [{d['label']}]({link}) – Stand {d.get('stand') or '?'}{extra}")
+          EOF

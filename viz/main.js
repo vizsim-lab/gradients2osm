@@ -7,6 +7,8 @@ import {
   registerVariantMetrics,
 } from './js/state/appState.js';
 import {
+  CURRENT_DATASET,
+  DATASETS,
   GRADIENT_COLOR_STOPS,
   GRADIENT_REGIONS,
   PREFERRED_GRADIENT_METRIC,
@@ -50,6 +52,54 @@ const appState = createAppState({ gradientMetric: PREFERRED_GRADIENT_METRIC });
 const mapterhornClient = createMapterhornClient();
 
 const mapApi = await initMap('map');
+
+// ── Datensatz (datasets.json): Hauptlauf und Benchmark-Städte ──────────
+setupDatasetPicker();
+
+function setupDatasetPicker() {
+  const row = document.getElementById('dataset-row');
+  const select = document.getElementById('dataset-select');
+  const note = document.getElementById('dataset-note');
+  if (!row || DATASETS.length < 2) return;
+  const describe = (d) => {
+    const parts = [];
+    if (d.stand) parts.push(`Stand ${d.stand.split('-').reverse().join('.')}`);
+    if (d.pr) parts.push(`PR #${d.pr}`);
+    if (d.varianten) parts.push('mit Glättungs-Varianten');
+    return parts.join(' · ');
+  };
+  for (const d of DATASETS) {
+    const option = document.createElement('option');
+    option.value = d.id;
+    option.textContent = d.label ?? d.id;
+    select.appendChild(option);
+  }
+  if (!CURRENT_DATASET) {
+    // eigene Kacheln per ?pmtiles=: Auswahl als Sprung zurück anbieten
+    const option = document.createElement('option');
+    option.value = '';
+    option.textContent = 'eigene Kacheln (?pmtiles)';
+    select.prepend(option);
+  }
+  select.value = CURRENT_DATASET ?? '';
+  const current = DATASETS.find((d) => d.id === CURRENT_DATASET);
+  note.textContent = current ? describe(current) : '';
+  row.hidden = false;
+  select.addEventListener('change', () => {
+    const target = DATASETS.find((d) => d.id === select.value);
+    if (!target) return;
+    const url = new URL(window.location.href);
+    url.searchParams.delete('pmtiles');
+    if (target.id === 'haupt') url.searchParams.delete('datensatz');
+    else url.searchParams.set('datensatz', target.id);
+    // Position behalten, wenn sie im neuen Datensatz liegt; sonst springt die Karte hin
+    const c = mapApi.map.getCenter();
+    const b = target.bbox;
+    const inside = Array.isArray(b) && c.lng >= b[0] && c.lng <= b[2] && c.lat >= b[1] && c.lat <= b[3];
+    if (!inside) url.hash = '';
+    window.location.assign(url.toString());
+  });
+}
 
 // ── Glättungs-Varianten (falls die Kacheln welche tragen) ──────────────
 const variantPicker = document.getElementById('variant-picker');
