@@ -21,8 +21,9 @@ export function describeVariant(name) {
       rank: 5 + Number(m[1]) / 1000,
       info: `Netzglättung über alle Messpunkte des ganzen Netzes wie „Netz“, jede Kreuzung hat genau eine Höhe. `
         + `Ausgeglichen wird aber die Krümmung (wie bei „Robust“, Wellen unter etwa ${cutoff} m), nicht die Steigung: `
-        + 'Wo Messwerte fehlen – unter Brücken, an Brückenanschlüssen –, setzt sich die Steigung fort, '
-        + 'statt gerade überbrückt zu werden. Wege, die über eine Kreuzung gerade weiterlaufen, knicken nicht.',
+        + 'Wo Messwerte auf der Straße fehlen – etwa unter einer Brücke –, setzt sich die Steigung fort, '
+        + 'statt gerade überbrückt zu werden. Brücken und Tunnel laufen gerade zwischen den letzten Messwerten '
+        + 'beiderseits. Wege, die über eine Kreuzung gerade weiterlaufen, knicken nicht.',
     };
   }
   m = /^netz(\d+(?:\.\d+)?)(?:_sigma(\d+(?:\.\d+)?))?(_ohne_trend)?$/.exec(name);
