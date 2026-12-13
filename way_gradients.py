@@ -241,6 +241,9 @@ PARQUET_FIELDS: list[tuple[str, pa.DataType]] = [
     ("underpass_kind", pa.string()),
     # Rohhöhen alle ~5 m für kurze Ways (--rohprofil-bis-m), [ ] = nicht verwendet
     ("rohprofil", pa.string()),
+    # Abschnitte ohne DGM (Brückenanschluss, unter Brücken, keine Daten) als
+    # "a-b;c-d" in Metern ab Way-Anfang – für die Viz (grau im Profil)
+    ("dem_masked_iv", pa.string()),
     *[(t, pa.string()) for t in PROMOTED_TAGS],
     ("tags_json", pa.string()),
 ]
@@ -434,7 +437,7 @@ def _wh_block(
             w_u[0] = 0.0
         if mask_last_m > 0:
             w_u[-1] = 0.0
-    diag = {"h": h_u, "w": w_u}
+    diag = {"h": h_u, "w": w_u, "s": s_u, "step": step_u}
     if np.count_nonzero(w_u) < 2:
         return None, None, None, diag  # ganz unter einer Brücke: kein eigenes Profil
     m = wh_profile_metrics(h_u, w_u, step_u, total_len, params)
@@ -784,6 +787,7 @@ def build_row(rec: WayRecord, stats: dict, is_bridge_adjacent: bool) -> dict:
         "underpass_kind": stats.get("underpass_kind"),
         "underpass_m": stats.get("underpass_m"),
         "rohprofil": stats.get("rohprofil"),
+        "dem_masked_iv": stats.get("dem_masked_iv"),
     }
     for name, m in (stats.get("variants") or {}).items():
         for field, key, scale, digits in (("gradient_pct", "gradient", 100.0, 2), ("net_pct", "net", 100.0, 2),
@@ -819,7 +823,7 @@ def csv_cells(row: dict) -> list:
 
 
 _CSV_BASE_KEYS = frozenset(CSV_HEADER)
-_CSV_SKIP = frozenset({"rohprofil"})
+_CSV_SKIP = frozenset({"rohprofil", "dem_masked_iv"})
 
 
 def parquet_row(row: dict, tags: dict | None) -> dict:
@@ -1006,6 +1010,18 @@ def classify_way(stats: dict, task: WayTask, wh: WhParams) -> tuple[str, bool]:
     return "done", is_adjacent
 
 
+def masked_intervals(s: np.ndarray, w: np.ndarray, step: float, length: float) -> str | None:
+    """Abschnitte ohne Gewicht (nicht verwendet) als 'a-b;c-d' in Metern ab Way-Anfang."""
+    zero = np.asarray(w) <= 0
+    if not zero.any():
+        return None
+    # Läufe von Nullen: Anfang und Ende je Lauf
+    edges = np.diff(np.concatenate(([0], zero.astype(np.int8), [0])))
+    starts, ends = np.flatnonzero(edges == 1), np.flatnonzero(edges == -1) - 1
+    half = step / 2.0
+    return ";".join(f"{max(0.0, s[a] - half):.1f}-{min(length, s[b] + half):.1f}" for a, b in zip(starts, ends))
+
+
 def pass_a_chunk(tasks: list[WayTask]) -> tuple[list[tuple[str, bool, dict]], dict]:
     """Pass A für einen Block: Kennzahlen je Way plus DEM-Statistik des Blocks."""
     ctx = _CTX
@@ -1029,6 +1045,8 @@ def pass_a_chunk(tasks: list[WayTask]) -> tuple[list[tuple[str, bool, dict]], di
         )
         kind, is_adjacent = classify_way(stats, t, s.wh)
         diag = stats.pop("diag", None)
+        if diag is not None:
+            stats["dem_masked_iv"] = masked_intervals(diag["s"], diag["w"], diag["step"], stats["length_m"])
         if s.rohprofil_max_m > 0 and diag is not None and stats["length_m"] < s.rohprofil_max_m:
             stats["rohprofil"] = " ".join(
                 (f"{h:.1f}" if w > 0 else f"[{h:.1f}]") if np.isfinite(h) else "–"
@@ -1471,7 +1489,7 @@ def main() -> None:
 
     node_sum_r: dict[int, float] = defaultdict(float)
     node_sum_rh: dict[int, float] = defaultdict(float)
-    approaches: list[tuple[WayRecord, dict]] = []
+    approaches: list[tuple[WayRecord, dict, bool]] = []
     short_ways: list[tuple[WayRecord, dict, bool]] = []
     anchor_on = wh_params.anchor_max_len_m > 0
     dem_stats: dict[str, int] = defaultdict(int)
@@ -1520,7 +1538,7 @@ def main() -> None:
                             # Kurze bzw. aufgeständerte Zufahrt einer Brücke/eines Tunnels:
                             # eigenes Profil ist vom Bauwerk verfälscht → wie das Bauwerk
                             # zwischen verlässlichen Knoten interpolieren.
-                            approaches.append((rec, stats))
+                            approaches.append((rec, stats, is_adjacent))
                             continue
                         for i, (h, r, _s) in stats["node_elev"].items():
                             n = int(rec.node_ids[i])
@@ -1575,10 +1593,10 @@ def main() -> None:
             # verlässlichen Knoten interpolieren, dann Kennzahlen ableiten.
             if deferred or approaches:
                 vertex_set = set(decoupled_endnodes)
-                for rec, _ in approaches:
+                for rec, _, _ in approaches:
                     vertex_set.update((int(rec.node_ids[0]), int(rec.node_ids[-1])))
                 edges = []
-                for rec in [*deferred, *(r for r, _ in approaches)]:
+                for rec in [*deferred, *(r for r, _, _ in approaches)]:
                     mx, my = to_metric.transform(rec.coords[:, 0], rec.coords[:, 1])
                     cum = np.concatenate(([0.0], np.cumsum(np.hypot(np.diff(mx), np.diff(my)))))
                     edges.extend(split_edges(rec.node_ids, cum, vertex_set))
@@ -1600,11 +1618,11 @@ def main() -> None:
                 # Diagnose: Ways ganz unter einer Brücke – zwischen zwei Höhen interpoliert,
                 # nur an einer Höhe hängend (dann flach) oder ganz ohne?
                 under_ends = [0, 0, 0]
-                for rec, stats in approaches:
+                for rec, stats, _ in approaches:
                     if stats.get("underpass_m") is not None and stats["wh"] is None:
                         h0, h1 = elev.get(int(rec.node_ids[0])), elev.get(int(rec.node_ids[-1]))
                         under_ends[2 if h0 is None or h1 is None else (1 if abs(h1 - h0) < 1e-6 else 0)] += 1
-                for rec, stats in approaches:
+                for rec, stats, is_adjacent in approaches:
                     interp = decoupled_stats(rec, to_metric, elev, vertex_set, args.min_length_m)
                     own = stats["wh"]
                     # Das Bauwerk verfälscht das DEM immer Richtung "steiler" (Senke
@@ -1617,11 +1635,14 @@ def main() -> None:
                     ):
                         stats["wh"] = interp["wh"]
                         stats["anchored"] = True
+                        # ganz aus der Interpolation: nichts vom eigenen DGM-Profil zählt
+                        stats["dem_masked_iv"] = f"0.0-{stats['length_m']:.1f}"
                         # Wert stammt aus der Interpolation, nicht aus dem eigenen
                         # Profil – dessen Unsicherheit sagt darüber nichts aus.
                         stats["uncert"] = None
                         n_app += 1
-                    emit(rec, stats, True)
+                    # Zufahrten hängen an einer Brücke; Wege unter einer Brücke nicht unbedingt
+                    emit(rec, stats, is_adjacent)
                 log.info("Brücken/Tunnel/überdeckt: %d Ways, %d davon interpoliert (%d unplausibel verworfen); "
                          "Zufahrten: %d von %d interpoliert.", len(deferred), n_ok, n_implausible, n_app, len(approaches))
                 if sum(under_ends):

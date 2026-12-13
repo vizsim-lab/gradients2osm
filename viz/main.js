@@ -7,6 +7,8 @@ import {
   registerVariantMetrics,
 } from './js/state/appState.js';
 import {
+  GRADIENT_COLOR_STOPS,
+  GRADIENT_REGIONS,
   PREFERRED_GRADIENT_METRIC,
   initMap,
   setMapGradientMetric,
@@ -19,6 +21,7 @@ import {
 import { setupSegmentHover } from './js/map/segmentHover.js';
 import { setupProfileView } from './js/profile/profileView.js';
 import { createMapterhornClient } from './js/elevation/mapterhornClient.js';
+import { setupAnalysisPanel } from './js/analysis/analysisPanel.js';
 
 // ── Resolve DOM references up-front so the subscribe-time render doesn't
 // trip over temporal-dead-zone references. (We can't subscribe before
@@ -75,7 +78,14 @@ function syncMetricInfo(metricId) {
 }
 
 setupProfileView(appState);
-setupSegmentHover({ map: mapApi.map, appState, mapterhornClient });
+const segmentApi = setupSegmentHover({ map: mapApi.map, appState, mapterhornClient });
+setupAnalysisPanel({
+  map: mapApi.map,
+  appState,
+  regions: GRADIENT_REGIONS,
+  colorStops: GRADIENT_COLOR_STOPS,
+  pinWay: segmentApi.pinWay,
+});
 
 // ── Metric picker ───────────────────────────────────────────────────────
 document.querySelectorAll('.metric-picker-btn').forEach((btn) => {

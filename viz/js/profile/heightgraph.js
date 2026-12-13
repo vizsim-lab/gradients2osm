@@ -14,6 +14,8 @@ const HEIGHTGRAPH_COLORS = {
   line: '#0f766e',
   hoverLine: 'rgba(37, 99, 235, 0.45)',
   hoverPoint: '#2563eb',
+  maskedBand: 'rgba(100, 116, 139, 0.16)',
+  maskedHatch: 'rgba(71, 85, 105, 0.28)',
   tooltipBg: 'rgba(15, 23, 42, 0.92)',
   tooltipText: '#ffffff',
 };
@@ -154,7 +156,9 @@ function buildFingerprint(profileData, cssWidth, cssHeight, devicePixelRatio) {
   const buildingHits = (profileData.buildingOffsets || [])
     .reduce((sum, value) => sum + (value > 0 ? 1 : 0), 0);
   const routeBoundaries = profileData.route?.cumulativeStartsMeters?.length || 0;
+  const masked = (profileData.masked || []).map(([a, b]) => `${a.toFixed(1)}-${b.toFixed(1)}`).join(',');
   return [
+    masked,
     sampleCount,
     stats.distanceMeters,
     stats.minElevation,
@@ -217,6 +221,7 @@ function rebuildOffscreen(profileData, elevations, cssWidth, cssHeight, devicePi
   const graphHeight = cssHeight - padding.top - padding.bottom;
 
   drawBackground(context, cssWidth, cssHeight);
+  drawMaskedBands(context, profileData.masked, xAxis, graphWidth, graphHeight, padding);
   drawGrid(context, graphWidth, graphHeight, yAxis, padding);
 
   const terrainElevations = profileData.terrainElevations?.length === profileData.elevations.length
@@ -475,6 +480,37 @@ function drawRoundedRectPath(context, x, y, width, height, radius) {
 // Vertical separator at the start of each pinned segment (except the very
 // first). A short tick at the top + a faint full-height divider makes it
 // easy to see "this is where segment 2 starts" without dominating the chart.
+// Abschnitte, die die Pipeline ohne DGM gerechnet hat (unter Brücken, am
+// Brückenanschluss): grau hinterlegt und schraffiert.
+function drawMaskedBands(context, bands, xAxis, graphWidth, graphHeight, padding) {
+  if (!bands?.length) return;
+  context.save();
+  context.beginPath();
+  context.rect(padding.left, padding.top, graphWidth, graphHeight);
+  context.clip();
+  for (const [a, b] of bands) {
+    const x0 = padding.left + (graphWidth * Math.max(0, a)) / xAxis.max;
+    const x1 = padding.left + (graphWidth * Math.min(xAxis.max, b)) / xAxis.max;
+    if (x1 - x0 < 0.5) continue;
+    context.fillStyle = HEIGHTGRAPH_COLORS.maskedBand;
+    context.fillRect(x0, padding.top, x1 - x0, graphHeight);
+    context.strokeStyle = HEIGHTGRAPH_COLORS.maskedHatch;
+    context.lineWidth = 1;
+    context.save();
+    context.beginPath();
+    context.rect(x0, padding.top, x1 - x0, graphHeight);
+    context.clip();
+    context.beginPath();
+    for (let x = x0 - graphHeight; x < x1; x += 7) {
+      context.moveTo(x, padding.top + graphHeight);
+      context.lineTo(x + graphHeight, padding.top);
+    }
+    context.stroke();
+    context.restore();
+  }
+  context.restore();
+}
+
 function drawSegmentBoundaries(context, route, xAxis, graphWidth, graphHeight, padding) {
   if (!route?.cumulativeStartsMeters || route.cumulativeStartsMeters.length < 2) return;
 
