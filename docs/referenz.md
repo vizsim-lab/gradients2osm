@@ -81,6 +81,9 @@ Allein die Rundung erzeugt auf z13 bei 10 m Abstand rund 1 % Steigungsrauschen, 
 | `--dem-cache-tiles` | `768` | Dekodierte DGM-Kacheln im Speicher je Prozess (je ~1 MiB). |
 | `--workers` | `0` | Prozesse fürs Rechnen; `0` = alle Kerne, `1` = alles im eigenen Prozess. |
 | `--varianten` | — | Glättungs-Varianten zum Vergleich, kommagetrennt (siehe [Glättungs-Verfahren](glaettung.md)). |
+| `--network-tile-km` | `10` | Netz-Varianten in quadratischen Kacheln dieser Größe rechnen, verteilt auf die Prozesse (`0` = ganzes Netz in einem Stück). |
+| `--network-overlap-m` | `500` | Überlappung der Kacheln; die Glättung reicht nur einige zehn Meter weit. |
+| `--network-tile-check` | aus | Netz-Varianten zusätzlich in einem Stück rechnen und die Abweichung zu den Kacheln ins Log schreiben. |
 | `--out` | *Pflicht* | Ziel-CSV. |
 | `--out-parquet` | — | GeoParquet (WKB, GeoParquet 1.1), streamend geschrieben. |
 | `--out-fgb` | — | FlatGeobuf (hält alle Records im Speicher). |

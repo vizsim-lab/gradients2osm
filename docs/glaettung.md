@@ -18,7 +18,9 @@ Welche Glättung echte Steigungen am besten trifft, prüft `--varianten`: Es rec
 
 **Bauwerke in allen Netz-Varianten:** Brücken, Tunnel, überdeckte Ways, kurze Brückenzufahrten (unter 40 m, auf `layer` > 0 unter 120 m), Ways, die mindestens zur Hälfte unter einer Brücke liegen, und kurze Ways, die für ihre Straßenklasse zu steil oder an einer Brücke sehr unsicher sind, zählen nur mit ihren Knoten, wie bei Robust. Bleibt ein Way dann über der Grenze seiner Straßenklasse, bekommt er auch hier keinen Wert. Bei Netz mit Krümmung bilden sie zusammen mit den maskierten 15 m an Brückenenden eine Lücke ohne Krümmungsterm, die gerade zwischen den letzten Messwerten beiderseits gefüllt wird. Verlängerte man dort die Steigung der letzten Messwerte, machte schon geringes Rauschen kurze Brücken steil.
 
-Gelöst wird mit CG (Jacobi-Vorkonditionierung, Startwert aus der Netzglättung erster Ordnung). Netz mit Krümmung braucht für Stuttgart rund 17 s je Zoomstufe, für Berlin (2,4 Mio. Punkte) rund 3 Minuten.
+Gelöst wird mit CG (Jacobi-Vorkonditionierung, Startwert aus der Netzglättung erster Ordnung). Netz mit Krümmung braucht in einem Stück für Stuttgart rund 17 s je Zoomstufe, für Berlin (2,4 Mio. Punkte) rund 3 Minuten.
+
+**Kacheln:** Seit #22 rechnet die Pipeline die Netz-Varianten in Kacheln von 10 km mit 500 m Überlappung (`--network-tile-km`, `--network-overlap-m`), verteilt auf die Prozesse. Jede Kachel nimmt alle Ways auf, die in sie samt Überlappung hineinreichen, dazu alles, was über Brücken und Tunnel daran hängt; zählen tun nur die Ways, deren Mitte in der Kachel liegt. Weil die Glättung nur einige zehn Meter weit reicht, weichen die Kacheln im Test um weniger als 0,001 Prozentpunkte von der Rechnung in einem Stück ab. So bleibt der Speicher je Kachel klein, auch für große Bundesländer. `--network-tile-check` rechnet zum Vergleich zusätzlich in einem Stück; der Benchmark tut das auf z14.
 
 ## Wie bewertet wird
 

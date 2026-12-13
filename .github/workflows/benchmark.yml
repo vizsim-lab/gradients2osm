@@ -168,8 +168,9 @@ jobs:
             echo "| $name | $(nproc) | $((SECONDS - start)) |" >> output/zeiten.md
             echo "::notice title=$name::$((SECONDS - start)) s mit $(nproc) Prozessen"
           }
+          # --network-tile-check: network variants also in one piece, difference to the tiles in the log
           variant z14           --dem mapterhorn:input/dem14 --dem-zoom 14 --varianten "$VARIANTEN_ALLE" \
-            --rohprofil-bis-m 60 --diagnose-json output/z14_diagnose.json
+            --rohprofil-bis-m 60 --diagnose-json output/z14_diagnose.json --network-tile-check
           variant z14_ohne_unterf --dem mapterhorn:input/dem14 --dem-zoom 14 --unterfuehrungen aus \
             --rohprofil-bis-m 60
           variant z14_ohne_netz --dem mapterhorn:input/dem14 --dem-zoom 14 \

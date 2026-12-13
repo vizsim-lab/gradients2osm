@@ -527,6 +527,122 @@ def profile_metrics(s: np.ndarray, z: np.ndarray, length: float, spacing: float 
     }
 
 
+# ---------------------------------------------------------------------------
+# Tiles: the network solve in square pieces with overlap
+# ---------------------------------------------------------------------------
+
+
+def way_extent(p: WayProfile) -> tuple[float, float, float, float, float, float]:
+    """(xmin, ymin, xmax, ymax, cx, cy) of a way in the metric CRS."""
+    if p.x is not None and p.x.size:
+        xs, ys = p.x, p.y
+    else:
+        e = p.ends_xy or (0.0, 0.0, 0.0, 0.0)
+        xs = np.array([e[0], e[2], *[c[2] for c in p.connectors]], dtype=float)
+        ys = np.array([e[1], e[3], *[c[3] for c in p.connectors]], dtype=float)
+    return (float(xs.min()), float(ys.min()), float(xs.max()), float(ys.max()),
+            float(0.5 * (xs.min() + xs.max())), float(0.5 * (ys.min() + ys.max())))
+
+
+def plan_tiles(profiles: list[WayProfile], tile_m: float, overlap_m: float) -> list[tuple[list[int], list[bool]]]:
+    """
+    Split the network into square tiles of tile_m. Per tile: the member ways
+    (every way reaching into the tile plus overlap_m, and everything attached
+    through structures, so a long bridge or tunnel keeps both connection
+    heights) and which members have their centre in the tile. Only those
+    results count; the overlap keeps the tile border away from them. The
+    smoothing reaches some tens of metres, so with an overlap of several
+    hundred metres a way gets practically the same value as in one piece.
+    """
+    from collections import defaultdict
+
+    n = len(profiles)
+    ext = np.array([way_extent(p) for p in profiles]) if n else np.zeros((0, 6))
+    core_key = [(int(np.floor(e[4] / tile_m)), int(np.floor(e[5] / tile_m))) for e in ext]
+    members: dict[tuple[int, int], set[int]] = defaultdict(set)
+    for k, e in enumerate(ext):
+        ix0, ix1 = int(np.floor((e[0] - overlap_m) / tile_m)), int(np.floor((e[2] + overlap_m) / tile_m))
+        iy0, iy1 = int(np.floor((e[1] - overlap_m) / tile_m)), int(np.floor((e[3] + overlap_m) / tile_m))
+        for ix in range(ix0, ix1 + 1):
+            for iy in range(iy0, iy1 + 1):
+                members[(ix, iy)].add(k)
+    # Ways meeting at a node, to follow chains of structures beyond the overlap
+    at_node: dict[int, list[int]] = defaultdict(list)
+    for k, p in enumerate(profiles):
+        for nid, *_ in p.connectors:
+            at_node[nid].append(k)
+    structural = [p.structure or p.s is None for p in profiles]
+    tiles = []
+    for key in sorted(set(core_key)):
+        mem = set(members[key])
+        todo = [k for k in mem if structural[k]]
+        while todo:
+            k = todo.pop()
+            for nid, *_ in profiles[k].connectors:
+                for j in at_node[nid]:
+                    if j not in mem:
+                        mem.add(j)
+                        if structural[j]:
+                            todo.append(j)
+        ordered = sorted(mem)
+        tiles.append((ordered, [core_key[k] == key for k in ordered]))
+    return tiles
+
+
+def solve_network(profiles: list[WayProfile], variants: list[Variant], core: list[bool] | None = None,
+                  trend_sampler=None) -> tuple[dict[str, list[dict | None]], dict[str, dict]]:
+    """
+    Network variants (netz, netzk) on one connected piece of the network. Returns
+    per variant the metrics of the core ways (all ways if core is None) in input
+    order, and per variant the solver info. trend_sampler(x, y) gives DEM heights
+    for the trend of netz variants with σ.
+    """
+    graph = NetworkGraph()
+    seq_of = [0] * len(profiles)
+    # ways with data first, so shared nodes get the position of their samples
+    for k in [k for k, p in enumerate(profiles) if not p.structure] + [k for k, p in enumerate(profiles) if p.structure]:
+        graph.add_way(profiles[k])
+        seq_of[k] = len(graph.way_seq) - 1
+    vx, vy = np.asarray(graph.vx), np.asarray(graph.vy)
+    keep = [k for k in range(len(profiles)) if core is None or core[k]]
+    grids: dict[float, TrendGrid] = {}
+    results: dict[str, list[dict | None]] = {}
+    infos: dict[str, dict] = {}
+    for v in variants:
+        if v.art == "netz":
+            trend = None
+            if v.sigma is not None and len(vx):
+                if v.sigma not in grids:
+                    bbox = (float(vx.min()), float(vy.min()), float(vx.max()), float(vy.max()))
+                    grids[v.sigma] = TrendGrid.build(bbox, v.sigma, trend_sampler)
+                trend = grids[v.sigma].at(vx, vy)
+            z, info = graph.solve(v.ell, trend)
+        elif v.art == "netzk":
+            z, info = graph.solve_curvature(v.ell)
+        else:
+            raise ValueError(f"{v.name} is not a network variant")
+        out = []
+        for k in keep:
+            seq_v, seq_s = graph.way_seq[seq_of[k]]
+            out.append(profile_metrics(seq_s, z[seq_v], profiles[k].length))
+        results[v.name] = out
+        infos[v.name] = info
+    return results, infos
+
+
+def solve_tiled(profiles: list[WayProfile], variants: list[Variant], tile_m: float, overlap_m: float,
+                trend_sampler=None) -> dict[str, list[dict | None]]:
+    """Like solve_network, tile by tile in this process (the pipeline spreads tiles over workers)."""
+    out = {v.name: [None] * len(profiles) for v in variants}
+    for members, core in plan_tiles(profiles, tile_m, overlap_m):
+        res, _ = solve_network([profiles[k] for k in members], variants, core, trend_sampler)
+        core_ids = [k for k, c in zip(members, core) if c]
+        for name, vals in res.items():
+            for k, m in zip(core_ids, vals):
+                out[name][k] = m
+    return out
+
+
 def raw_profile(p: WayProfile) -> tuple[np.ndarray, np.ndarray] | None:
     """Gemessene Höhen ohne Lücken (linear überbrückt)."""
     if p.s is None or p.r is None:
