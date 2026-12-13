@@ -136,7 +136,8 @@ def hysteresis_gain_loss(z: np.ndarray, threshold_m: float) -> tuple[float, floa
         return 0.0, 0.0
     if threshold_m <= 0:
         dz = np.diff(z)
-        return float(dz[dz > 0].sum()), float(-dz[dz < 0].sum())
+        # Abstiege negiert summieren: ohne Abstieg 0,0 statt −0,0
+        return float(dz[dz > 0].sum()), float((-dz[dz < 0]).sum())
     gain = loss = 0.0
     ref = float(z[0])
     for v in z[1:]:
@@ -290,14 +291,31 @@ def apply_anchors(
     anchors: list[tuple[float, float, float]],
 ) -> tuple[np.ndarray, np.ndarray]:
     """
-    Fügt Pseudo-Beobachtungen (Position s, Höhe h, Gewicht W) am jeweils
-    nächsten Sample hinzu. Das entspricht einer zusätzlichen Messung an dieser
-    Stelle: y' = (w·y + W·h) / (w + W), w' = w + W.
+    Fügt Pseudo-Beobachtungen (Position s, Höhe h, Gewicht W) hinzu. Liegt s
+    zwischen zwei Samples, wird W linear nach Abstand auf beide verteilt; liegt
+    s auf einem Sample (etwa an den Way-Enden), bekommt es das ganze Gewicht.
+    Je Sample entspricht das einer zusätzlichen Messung:
+    y' = (w·y + W_k·h) / (w + W_k), w' = w + W_k.
+
+    Das Ergebnis hängt so stetig von der Lage des Knotens ab. Mit „nächstes
+    Sample“ entschied bei einem Knoten genau in der Mitte zwischen zwei Samples
+    (Stichweg A→B→A) Rundungsrauschen, und die Netto-Steigung kippte.
     """
     y = np.where(np.isfinite(heights) & (weights > 0), heights, 0.0).astype(float)
     w = np.where(np.isfinite(heights), weights, 0.0).astype(float)
+    n = len(s_u)
     for s_n, h_a, w_a in anchors:
-        i = int(np.argmin(np.abs(s_u - s_n)))
-        y[i] = (w[i] * y[i] + w_a * h_a) / (w[i] + w_a)
-        w[i] = w[i] + w_a
+        if n < 2:
+            parts = ((0, 1.0),)
+        else:
+            j = min(max(int(np.searchsorted(s_u, s_n, side="right")) - 1, 0), n - 2)
+            span = float(s_u[j + 1] - s_u[j])
+            t = min(max((s_n - float(s_u[j])) / span, 0.0), 1.0) if span > 0 else 0.0
+            parts = ((j, 1.0 - t), (j + 1, t))
+        for i, share in parts:
+            if share <= 0.0:
+                continue
+            w_k = w_a * share
+            y[i] = (w[i] * y[i] + w_k * h_a) / (w[i] + w_k)
+            w[i] = w[i] + w_k
     return y, w

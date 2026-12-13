@@ -5,6 +5,7 @@ PBF mit Brücke, dicht gemapptem, flachem und kurzem Way.
 
 import csv
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -79,6 +80,15 @@ def test_geoparquet_output(run):
     table = pf.read()
     assert table.num_rows == len(rows)
     assert {"gradient_wh_pct", "highway", "tags_json", "geometry"} <= set(table.column_names)
+
+
+def test_no_negative_zero_loss_on_rising_ways(run):
+    # Ways nur bergauf (Gelände steigt nach Osten): Abstieg 0,0, nicht −0,0
+    tmp, ids, rows = run
+    assert rows[ids["sparse"]]["elevation_loss_m"] == "0.0"
+    assert not [r["osm_id"] for r in rows.values() if r["elevation_loss_m"].startswith("-")]
+    loss = pq.read_table(tmp / "out.parquet", columns=["elevation_loss_m"]).column(0).to_pylist()
+    assert not [v for v in loss if v is not None and math.copysign(1.0, v) < 0]
 
 
 @pytest.mark.skipif(shutil.which("manby") is None and shutil.which("uv") is None, reason="manby nicht verfügbar")

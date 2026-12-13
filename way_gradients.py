@@ -561,7 +561,8 @@ def compute_way_stats(
     valid_dh = seg_dh[np.isfinite(seg_dh)]
     if valid_dh.size > 0:
         result["elevation_gain_m"] = float(np.sum(valid_dh[valid_dh > 0]))
-        result["elevation_loss_m"] = float(-np.sum(valid_dh[valid_dh < 0]))
+        # Abstiege negiert summieren: ohne Abstieg 0,0 statt −0,0 (gleicher Betrag)
+        result["elevation_loss_m"] = float(np.sum(-valid_dh[valid_dh < 0]))
 
     if total_len < min_length_m:
         return result
