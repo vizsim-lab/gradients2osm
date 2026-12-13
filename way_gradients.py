@@ -976,6 +976,11 @@ class WayTask:
     under: tuple = ()  # Abschnitte unter Brücken (underpasses.py)
 
 
+# Liegt mindestens dieser Anteil eines Ways unter einer Brücke, wird er wie eine
+# Brückenzufahrt zwischen den Nachbarn interpoliert statt aus dem Rest-Profil
+UNDER_APPROACH_SHARE = 0.5
+
+
 def classify_way(stats: dict, task: WayTask, wh: WhParams) -> tuple[str, bool]:
     """
     Wie geht es nach Pass A weiter? "approach" (kurze Brückenzufahrt: wie das
@@ -983,11 +988,14 @@ def classify_way(stats: dict, task: WayTask, wh: WhParams) -> tuple[str, bool]:
     """
     is_adjacent = task.drop_first or task.drop_last or task.mask_first > 0 or task.mask_last > 0
     length = stats["length_m"]
-    if task.under and stats["wh"] is None:
-        # ganz unter einer Brücke: kein eigenes Profil, wie ein Bauwerk interpolieren.
-        # Auch Stückchen unter der Mindestlänge: Sie verbinden die Kette, einen
-        # eigenen Wert bekommen sie wie sonst erst ab der Mindestlänge.
-        return "approach", is_adjacent
+    if task.under:
+        masked = sum(max(0.0, min(b, length) - max(a, 0.0)) for a, b in task.under)
+        if stats["wh"] is None or masked >= UNDER_APPROACH_SHARE * length:
+            # (fast) ganz unter einer Brücke: Das wenige eigene Profil trägt nicht,
+            # wie ein Bauwerk zwischen den Nachbarn interpolieren. Auch Stückchen
+            # unter der Mindestlänge: Sie verbinden die Kette, einen eigenen Wert
+            # bekommen sie wie sonst erst ab der Mindestlänge.
+            return "approach", is_adjacent
     if is_adjacent and (
         length < wh.approach_max_len_m
         or (task.layer > 0 and length < wh.approach_layer_max_len_m)

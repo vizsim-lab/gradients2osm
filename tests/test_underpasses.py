@@ -17,7 +17,9 @@ import pyarrow.parquet as pq
 import pytest
 
 from tests.synthetic import make_dem_dir, make_pbf_underpass
+from profile_smoothing import WhParams
 from underpasses import Structure, find_underpasses
+from way_gradients import WayTask, classify_way
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -107,3 +109,15 @@ def test_find_underpasses_ignores_bridge_ends_and_upper_layers():
     st = [Structure(4, "Bahn", rail, np.array([30, 31]), layer=1)]
     assert find_underpasses([road], nodes, st, [rail], road_layers=[2]) == {}
     assert find_underpasses([road], nodes, st, [rail], road_layers=[0])[0].kind == "Bahn"
+
+
+def test_mostly_covered_way_is_interpolated_like_an_approach():
+    # 25 m, davon 18 m unter der Brücke: das Rest-Profil trägt nicht
+    task = WayTask(coords=np.zeros((2, 2)), layer=0, drop_first=False, drop_last=False, mask_first=0.0,
+                   mask_last=0.0, query_idx=[], under=((7.0, 30.0),))
+    stats = {"length_m": 25.0, "wh": {"gradient_wh": 0.1}, "wh_raw": {"w": np.ones(6)}}
+    assert classify_way(stats, task, WhParams())[0] == "approach"
+    # 100 m, davon 18 m unter der Brücke: eigenes Profil
+    task.under = ((40.0, 58.0),)
+    stats["length_m"] = 100.0
+    assert classify_way(stats, task, WhParams())[0] != "approach"
