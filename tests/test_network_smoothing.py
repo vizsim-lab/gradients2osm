@@ -177,6 +177,61 @@ def test_curvature_variant_plane_bridge_and_straight_continuation():
     assert info["triplets"] == h1.size == (len(a.s) - 2) + (len(c.s) - 2)
 
 
+def crest_bridge(up, down, span, noise=0.0, rng=None, dangling=False):
+    """Rampen hinauf zu einer flachen Brücke bei x = 200, die letzten 15 m davor ohne Messwert."""
+    def crest(x, y):
+        x = np.asarray(x, dtype=float)
+        h = np.where(x <= 200, 46 - up * (200 - x), np.where(x >= 200 + span, 46 - down * (x - 200 - span), 46.0))
+        return h + (rng.normal(0.0, noise, x.size) if noise else 0.0)
+
+    a = straight(0, 0, 200, 0, crest, connectors=[(1, 1.0)])
+    a.w = np.where(a.s >= a.length - 15.0, 0.0, 1.0)
+    ways = [a]
+    if not dangling:
+        c = straight(200 + span, 0, 400 + span, 0, crest, connectors=[(2, 0.0)])
+        c.w = np.where(c.s <= 15.0, 0.0, 1.0)
+        ways.append(c)
+    bridge = WayProfile(length=span, connectors=[(1, 0.0, 200.0, 0.0), (2, span, 200.0 + span, 0.0)],
+                        structure=True, ends_xy=(200.0, 0.0, 200.0 + span, 0.0))
+    g = NetworkGraph()
+    for w in (*ways, bridge):
+        g.add_way(w)
+    z, info = g.solve_curvature(80.0)
+    assert info["converged"]
+    v, _ = g.way_seq[len(ways)]
+    return g, z, (z[v[-1]] - z[v[0]]) / span * 100.0
+
+
+def test_curvature_gap_around_a_bridge_is_filled_straight():
+    # Die maskierten Meter beider Zufahrten und die Brücke bilden eine Lücke; sie
+    # wird gerade zwischen den letzten Messwerten gefüllt, ohne verlängerte Steigung
+    g, z, _ = crest_bridge(0.06, 0.02, 20.0)
+    gap = g.structure_gaps()
+    assert gap.sum() == 8  # je Zufahrt 15 m + Ende: 4 Punkte, darunter die Brückenenden
+    x = np.asarray(g.vx)
+    lo = np.flatnonzero(~gap & (x < 200))[np.argmax(x[~gap & (x < 200)])]
+    hi = np.flatnonzero(~gap & (x > 220))[np.argmin(x[~gap & (x > 220)])]
+    chord = z[lo] + (z[hi] - z[lo]) * (x[gap] - x[lo]) / (x[hi] - x[lo])
+    assert np.allclose(z[gap], chord, atol=1e-3)
+    # keine Krümmungstripel, die einen Punkt der Lücke berühren
+    a, b, c, *_ = g.curvature_triplets()
+    assert not (gap[a] | gap[b] | gap[c]).any()
+
+
+def test_curvature_short_noisy_bridges_get_no_invented_slope():
+    # Verlängerte man die Steigung der letzten Messwerte über die maskierten 15 m,
+    # bekäme eine 8-m-Brücke aus 0,25 m Rauschen leicht 20 % und mehr
+    rng = np.random.default_rng(7)
+    errors = [abs(crest_bridge(0.03, 0.03, 8.0, noise=0.25, rng=rng)[2]) for _ in range(25)]
+    assert max(errors) < 4.0
+
+
+def test_curvature_dangling_bridge_stays_level():
+    # Brücke ohne Anschluss am anderen Ende (Ausschnittsrand): flach statt 6 % weiter
+    _, _, pct = crest_bridge(0.06, 0.0, 30.0, dangling=True)
+    assert abs(pct) < 0.5
+
+
 def test_parse_curvature_variant():
     v = parse_variant("netzk80")
     assert v.art == "netzk" and v.ell == 80.0 and "Krümmung" in v.label
