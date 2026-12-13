@@ -1,9 +1,13 @@
+import math
+
 import numpy as np
+import pytest
 from scipy.sparse import diags
 from scipy.sparse.linalg import spsolve
 
 from profile_smoothing import (
     WhParams,
+    apply_anchors,
     grade_uncertainty,
     hysteresis_gain_loss,
     lambda_for_cutoff,
@@ -129,3 +133,37 @@ def test_noise_and_length_set_the_random_part():
     assert np.isclose(short["grade_uncert"], np.sqrt(2) * np.hypot(0.1, 0.3) / 20.0)
     assert np.isclose(long_["grade_uncert"] * 10, short["grade_uncert"])
     assert short["uncert_lateral"] == 0.0
+
+
+def test_anchor_between_samples_is_split_by_distance():
+    s = np.arange(8) * 4.0
+    h = np.zeros(8)
+    w = np.ones(8)
+    # genau auf Sample 3: wie bisher bekommt es das ganze Gewicht
+    _, ww = apply_anchors(h, w, s, [(12.0, 1.0, 10.0)])
+    assert ww[3] == 11.0 and ww[4] == 1.0
+    # ein Viertel des Wegs von Sample 3 zu 4: drei Viertel des Gewichts an Sample 3
+    _, ww = apply_anchors(h, w, s, [(13.0, 1.0, 10.0)])
+    assert ww[3] == pytest.approx(8.5) and ww[4] == pytest.approx(3.5)
+    # Enden: das Gewicht bleibt am ersten bzw. letzten Sample
+    _, ww = apply_anchors(h, w, s, [(0.0, 1.0, 10.0), (28.0, 1.0, 10.0)])
+    assert ww[0] == 11.0 and ww[-1] == 11.0 and ww[1] == 1.0 and ww[-2] == 1.0
+
+
+def test_out_and_back_way_has_no_net_grade():
+    # Stichweg A→B→A: das Profil ist symmetrisch, die Kreuzung B liegt genau
+    # zwischen zwei Samples. Vorher entschied Rundungsrauschen, welches Sample
+    # den Anker bekam, und die Netto-Steigung wurde ±0,2 %.
+    step = 4.375
+    s = np.arange(8) * step
+    h = np.array([40.0, 40.1, 40.3, 40.4, 40.4, 40.3, 40.1, 40.0])
+    y, w = apply_anchors(h, np.ones(8), s, [(s[-1] / 2, 40.2, 12.0)])
+    m = wh_profile_metrics(y, w, step, s[-1], WhParams())
+    assert m["grade_wh_net"] == pytest.approx(0.0, abs=1e-9)
+
+
+def test_no_negative_zero_without_descent():
+    z = np.linspace(0.0, 3.0, 10)  # steigt nur
+    for threshold in (0.5, 0.0):
+        gain, loss = hysteresis_gain_loss(z, threshold)
+        assert gain > 0 and loss == 0.0 and math.copysign(1.0, loss) == 1.0
