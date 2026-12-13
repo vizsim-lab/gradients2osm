@@ -1,0 +1,76 @@
+name: OSM-Extrakt mit Vorrat
+description: >-
+  Gefilterter OSM-Extrakt einer Region (Straßen und alle Brücken) aus dem
+  Actions-Cache; neu von Geofabrik nur, wenn der Vorrat älter als max-tage ist
+  oder frisch gesetzt ist. Caches von main können auch Pull Requests lesen.
+
+inputs:
+  region:
+    description: Name der Region (Teil des Cache-Schlüssels), z. B. berlin
+    required: true
+  geofabrik:
+    description: Pfad bei Geofabrik, z. B. europe/germany/berlin
+    required: true
+  ziel:
+    description: Ziel des gefilterten PBF
+    default: input/highways.osm.pbf
+  max-tage:
+    description: So viele Tage alt darf der Vorrat sein
+    default: '7'
+  frisch:
+    description: 'true = immer neu laden'
+    default: 'false'
+  ersatz:
+    description: Weitere Quellen, falls Geofabrik nicht erreichbar ist (Leerzeichen-getrennt)
+    default: ''
+
+outputs:
+  frisch:
+    description: true, wenn neu geladen wurde
+    value: ${{ steps.holen.outputs.frisch }}
+  stand:
+    description: Datenstand des Extrakts (Geofabrik-Zeitstempel)
+    value: ${{ steps.holen.outputs.stand }}
+  quelle:
+    description: URL, von der der Extrakt stammt
+    value: ${{ steps.holen.outputs.quelle }}
+
+runs:
+  using: composite
+  steps:
+    - name: Schlüssel
+      id: key
+      shell: bash
+      env:
+        REGION: ${{ inputs.region }}
+      run: |
+        # Ändert sich der Filter, gilt der alte Vorrat nicht mehr
+        filter_hash=$(sed -n 's/^filter="\${OSM_FILTER:-\(.*\)}"$/\1/p' pipeline/osm_extract.sh | sha1sum | cut -c1-8)
+        echo "prefix=osm-${REGION}-${filter_hash}-" >> "$GITHUB_OUTPUT"
+        echo "heute=$(date -u +%F)" >> "$GITHUB_OUTPUT"
+
+    - name: Vorrat aus dem Cache
+      uses: actions/cache/restore@v6
+      with:
+        path: osm-cache/${{ inputs.region }}.*
+        key: ${{ steps.key.outputs.prefix }}${{ steps.key.outputs.heute }}
+        restore-keys: ${{ steps.key.outputs.prefix }}
+
+    - name: Laden oder Vorrat nehmen
+      id: holen
+      shell: bash
+      env:
+        OSM_MAX_TAGE: ${{ inputs.max-tage }}
+        OSM_FRISCH: ${{ inputs.frisch }}
+        OSM_ERSATZ: ${{ inputs.ersatz }}
+        REGION: ${{ inputs.region }}
+        GEOFABRIK: ${{ inputs.geofabrik }}
+        ZIEL: ${{ inputs.ziel }}
+      run: pipeline/osm_extract.sh "$REGION" "$GEOFABRIK" "$ZIEL"
+
+    - name: Neuen Stand in den Cache
+      if: steps.holen.outputs.frisch == 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: osm-cache/${{ inputs.region }}.*
+        key: ${{ steps.key.outputs.prefix }}${{ steps.key.outputs.heute }}

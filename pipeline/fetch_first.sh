@@ -16,5 +16,6 @@ for url in "$@"; do
   fi
 done
 rm -f "$out.part"
-echo "::error title=Download fehlgeschlagen::keine der Quellen erreichbar: $*" >&2
+# Nur eine Warnung: Ob das ein Fehler ist (oder es einen Vorrat gibt), entscheidet der Aufrufer
+echo "::warning title=Download fehlgeschlagen::keine der Quellen erreichbar: $*" >&2
 exit 1
