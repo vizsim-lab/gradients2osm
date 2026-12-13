@@ -1,0 +1,46 @@
+# Glättungs-Verfahren im Vergleich
+
+[← README](../README.md) · Hauptverfahren im Detail: [methodik.md](methodik.md)
+
+Welche Glättung echte Steigungen am besten trifft, prüft `--varianten`: Es rechnet weitere Verfahren im selben Lauf mit, auf denselben Rohdaten (alle 5 m abgetastet, gleiche Masken an Brücken und unter Brücken). Je Verfahren kommen `<name>_gradient_pct`, `_net_pct`, `_max_pct`, `_gain_m` und `_loss_m` dazu; die Hauptspalten bleiben unverändert. In der Karte erscheinen die Varianten unter „Variante zum Vergleich“.
+
+## Verfahren
+
+| Name | Verfahren |
+| --- | --- |
+| Robust (Hauptspalten `*_wh_*`) | Whittaker je Way, 80 m, mit Netzkontext und Interpolation der Bauwerke, siehe [Methodik](methodik.md). |
+| `netzk80` (auch `netzk60`, `netzk40`) | **Netz mit Krümmung:** eine Ausgleichsrechnung über alle Abtastpunkte des ganzen Netzes, jede Kreuzung hat genau eine Höhe. Bestraft wird die Krümmung wie bei Whittaker: Σ 2/(h₁+h₂) · ((z_c − z_b)/h₂ − (z_b − z_a)/h₁)² über Tripel aufeinanderfolgender Punkte plus Σ (m/λ) · (z − r)² mit λ = (L/2π)⁴ für die Grenzwellenlänge L. Tripel gibt es entlang jedes Ways und über Knoten hinweg zwischen Ways, die fast gerade (≥ 150°) weiterlaufen. In Lücken auf der Straße selbst (wo sie unter einer Brücke durchführt) setzt sich die Steigung fort. |
+| `netz15_ohne_trend` (auch `netz10_…`, `netz30_…`) | **Netzglättung erster Ordnung:** dieselbe Netzrechnung, bestraft wird die Steigung: Σ (z_i − z_j)² / Δs plus Σ (m/ℓ²) · (z − r)² mit der Glättungslänge ℓ. Sehr ruhig, flacht aber echte kurze Rampen ab. |
+| `netz15`, `netz30`, `netz15_sigma300` | Netzglättung gegen einen flächigen Trend T (Gauß, σ 150 bzw. 300 m): Geglättet wird nur die Abweichung von T, eine geneigte Ebene bleibt exakt. Senken unter Brücken stecken allerdings im Trend. |
+| `trend25` | nur das flächig geglättete Gelände (σ 25 m), am Weg abgelesen |
+| `valhalla` | Rohhöhen alle 60 m, Steigung 0 unter 10 m, wie der Router Valhalla |
+| `roh` | Rohhöhen alle 5 m ohne Glättung, als Untergrenze |
+
+**Bauwerke in allen Netz-Varianten:** Brücken, Tunnel, überdeckte Ways, kurze Brückenzufahrten (unter 40 m, auf `layer` > 0 unter 120 m) und Ways, die mindestens zur Hälfte unter einer Brücke liegen, zählen nur mit ihren Knoten, wie bei Robust. Bei Netz mit Krümmung bilden sie zusammen mit den maskierten 15 m an Brückenenden eine Lücke ohne Krümmungsterm, die gerade zwischen den letzten Messwerten beiderseits gefüllt wird. Verlängerte man dort die Steigung der letzten Messwerte, machte schon geringes Rauschen kurze Brücken steil.
+
+Gelöst wird mit CG (Jacobi-Vorkonditionierung, Startwert aus der Netzglättung erster Ordnung). Netz mit Krümmung braucht für Stuttgart rund 17 s je Zoomstufe, für Berlin (2,4 Mio. Punkte) rund 3 Minuten.
+
+## Wie bewertet wird
+
+- **Testgebiet mit bekannter Wahrheit** (`synthetic_benchmark.py`): eine Kleinstadt mit Hügeln, Flusstal mit Brücken (Enden in OSM bis 3 m daneben), Trog mit Wänden, Dämmen mit echten kurzen Rampen, Bahndamm mit Durchfahrten (jede zweite 1,5 m abgesenkt, im DGM ein Buckel unter jedem Deck), Gräben, DGM-Fehlern und versetzter OSM-Geometrie (σ 1,8 m). Gemessen wird der Fehler gegen die Wahrheit, getrennt nach flachen, steilen und kurzen Ways, Brücken und der Netto-Steigung.
+- **Echte Städte** (Workflow „Benchmark“, `compare_variants.py --rangliste`): Berlin (flach) und Stuttgart (hügelig, 210–550 m) ohne Wahrheit, aber mit Rauschboden auf sicher flachen Ways, kurzen steilen Ways, Abgleich mit OSM-`incline`-Tags, Anstieg je km, steilen Bauwerken und Stabilität über z13/z14/z15.
+
+## Stand (13.12.2026, z14)
+
+| | Robust | Netz mit Krümmung 80 m | 60 m | 40 m | Netz ℓ 15 m ohne Trend |
+| --- | --- | --- | --- | --- | --- |
+| Testgebiet: Fehler p95 | 0,98 pp | **0,47 pp** | 0,62 | 0,91 | 0,57 |
+| Testgebiet: Netto-Steigung p95 | 1,00 pp | **0,49 pp** | 0,58 | 0,76 | 0,50 |
+| Testgebiet: an Bahnbrücken p95 | **1,9 pp** | 3,9 pp | 3,0 | 2,0 | 4,5 |
+| `incline` Berlin / Stuttgart (Median pp) | 0,35 / 1,50 | **0,29 / 1,49** | 0,28 / 1,50 | 0,28 / 1,53 | 0,27 / 1,62 |
+| Kurze Ways ≥ 6 %, Berlin / Stuttgart | 77 / 784 | 50 / 739 | 57 / 742 | 63 / 745 | 28 / 549 |
+| Anstieg m/km, Berlin / Stuttgart | 2,22 / 13,06 | 2,15 / 12,90 | 2,17 / 12,93 | 2,19 / 12,96 | 1,99 / 12,19 |
+| Stabilität gegen z13, Berlin / Stuttgart | 0,13 / 0,12 | **0,07 / 0,07** | – | – | 0,06 / 0,05 |
+| Bauwerke > 6 %, Berlin / Stuttgart | 2 / 7 | 5 / 5 | 5 / 6 | 5 / 6 | 1 / 3 |
+
+- **Netz mit Krümmung 80 m** ist der Favorit fürs Hauptverfahren: halber Fehler gegenüber Robust im Testgebiet, gleich gut oder besser bei `incline`, halb so viel Schwankung zwischen den Zoomstufen, weniger kurze Scheinsteigungen. Echte Steigung bleibt erhalten: In Stuttgart gehen gut 1 % des Anstiegs verloren, bei Netz ℓ 15 m 7 %.
+- **Schwäche:** Echte kurze Senken an Unterführungen werden flacher, weil 80 m über das ganze Netz auch eine 60 m breite Senke glätten. Robust glättet je Way, auf einem 17-m-Way bleibt eine gerade Rampe erhalten. 60 m hilft dort nur halb und ist überall sonst schlechter.
+- **Trend** bringt weder im flachen Berlin noch in Stuttgart etwas.
+- **Brücken bei Netz mit Krümmung** (#13, #15, #17): Krümmung über Brückenenden setzte die Rampe in die Brücke fort; ohne Kopplung verlängerte jede Zufahrt ihre verrauschte Endsteigung (in der Simulation 54 % der 8-m-Brücken mehr als 6 pp daneben). Erst die gerade gefüllte Lücke samt Robusts Regeln für Zufahrten brachte die Bauwerke auf das Niveau von Robust.
+
+Die vollständigen Berichte stehen als Kommentar an den PRs mit Label `benchmark`/`benchmark-stuttgart`. Das Log von „Varianten rechnen“ listet je Variante die Bauwerke über 6 % mit Way-ID.
