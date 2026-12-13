@@ -8,7 +8,7 @@
 | **Benchmark** (`benchmark.yml`) | Eine Stadt mit allen Glättungs-Verfahren auf z13/z14/z15 (`pipeline/benchmark_staedte.json`: Berlin flach, Stuttgart hügelig), dazu Testgebiet, Ausreißer und OSM-Prüfung. Bericht als Job-Summary und PR-Kommentar, Kacheln als Artefakt (14 Tage). | von Hand (Stadt) oder per PR-Label `benchmark` (Berlin), `benchmark-stuttgart`; Label `gegenprobe` rechnet z14 zusätzlich mit einem Prozess |
 | **Karte veröffentlichen** (`pages.yml`) | Viz aus `main` plus Kacheln auf GitHub Pages. | nach jedem erfolgreichen Benchmark, wenn sich die Viz auf `main` ändert, aus „Steigungen rechnen“ mit `pages`, von Hand |
 | **Tests** (`tests.yml`) | Unit- und End-to-end-Tests mit synthetischen Daten, inklusive manby-Build. | jeder Push und PR |
-| **OSM-Vorrat Berlin** (`osm-cache.yml`) | Hält den Berlin-Extrakt im Cache von `main` aktuell, damit PR-Benchmarks nicht von Geofabrik abhängen. | montags, von Hand |
+| **OSM-Vorrat** (`osm-cache.yml`) | Hält die Extrakte aller Benchmark-Städte im Cache von `main` aktuell. Nur diesen Vorrat können alle Pull Requests lesen; ohne ihn hängen die Benchmarks davon ab, ob Geofabrik gerade erreichbar ist. | montags, wenn sich Städte oder Filter auf `main` ändern, von Hand |
 | **Mapterhorn-Ausschnitt nach B2 spiegeln** (`mirror-mapterhorn.yml`) | Kopiert einen Mapterhorn-Ausschnitt (Default Deutschland, z13–14) in den B2-Bucket. Erst mit `dry_run` die Größen ansehen. | von Hand |
 
 ## Karte veröffentlichen
@@ -28,6 +28,8 @@ Der gefilterte Extrakt je Region (Straßen und alle Brücken) bleibt im Actions-
 - **Neu geladen** wird erst, wenn er älter als 7 Tage ist (Variable `OSM_MAX_TAGE`), wenn es keinen gibt, oder mit dem Schalter `osm_frisch`, etwa nach eigenen Korrekturen in OSM.
 - **Ist Geofabrik nicht erreichbar,** bleibt es beim älteren Vorrat (mit Warnung). Der OSM-Stand steht in der Run-Übersicht.
 - **Lebensdauer:** GitHub löscht Caches, die 7 Tage nicht benutzt wurden. Der Vorrat einer Region lebt also eine Woche über ihren letzten Lauf hinaus.
+- **Sichtbarkeit:** Einen Cache, den ein Pull Request anlegt, sieht nur dieser Pull Request. Für alle nutzbar ist nur der Vorrat auf `main`: aus „Steigungen rechnen“ für die Bundesländer und aus „OSM-Vorrat“ für die Benchmark-Städte.
+- **Ersatzquellen** je Stadt im Feld `ersatz` von `pipeline/benchmark_staedte.json`. Die Adressen bei openstreetmap.fr antworteten im Dezember 2026 mit 404 und sind entfernt.
 
 ## Einstellungen
 

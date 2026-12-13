@@ -44,7 +44,7 @@ jobs:
       cancel-in-progress: false
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+      url: ${{ steps.deployment.outputs.page_url || steps.deployment_retry.outputs.page_url }}
     steps:
       - uses: actions/checkout@v7
 
@@ -65,12 +65,23 @@ jobs:
         with:
           path: viz
 
+      # GitHub sometimes does not find the artifact it has just been given:
+      # wait a moment and deploy once more
       - id: deployment
+        continue-on-error: true
+        uses: actions/deploy-pages@v5
+
+      - name: Kurz warten
+        if: ${{ steps.deployment.outcome == 'failure' }}
+        run: sleep 30
+
+      - id: deployment_retry
+        if: ${{ steps.deployment.outcome == 'failure' }}
         uses: actions/deploy-pages@v5
 
       - name: Links in die Zusammenfassung
         env:
-          PAGE_URL: ${{ steps.deployment.outputs.page_url }}
+          PAGE_URL: ${{ steps.deployment.outputs.page_url || steps.deployment_retry.outputs.page_url }}
         run: |
           python3 - <<'EOF' >> "$GITHUB_STEP_SUMMARY"
           import json, os

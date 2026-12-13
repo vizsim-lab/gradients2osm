@@ -6,7 +6,7 @@
     "geofabrik": "europe/germany/berlin",
     "crs": "EPSG:25833",
     "bbox": "",
-    "ersatz": "https://download.openstreetmap.fr/extracts/europe/germany/berlin-latest.osm.pbf https://download.openstreetmap.fr/extracts/europe/germany/berlin.osm.pbf",
+    "ersatz": "",
     "beschreibung": "flach, Landesgrenze"
   },
   "stuttgart": {

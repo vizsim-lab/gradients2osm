@@ -56,7 +56,7 @@ Mehr dazu: [docs/methodik.md](docs/methodik.md) (Robust, Brücken, Unterführung
 | Benchmark | Berlin (flach) und Stuttgart (hügelig) mit allen Glättungs-Verfahren; per PR-Label `benchmark` bzw. `benchmark-stuttgart` |
 | Karte veröffentlichen | Viz plus Kacheln auf GitHub Pages, nach jedem Benchmark von selbst |
 | Tests | bei jedem Push und PR |
-| OSM-Vorrat Berlin, Mapterhorn-Ausschnitt nach B2 spiegeln | Hilfsworkflows für Cache und Spiegel |
+| OSM-Vorrat, Mapterhorn-Ausschnitt nach B2 spiegeln | OSM-Extrakte der Benchmark-Städte im Cache von `main`, Mapterhorn-Spiegel in B2 |
 
 Details, OSM-Vorrat und Einstellungen: [docs/workflows.md](docs/workflows.md). Zur Karte selbst: [docs/viz.md](docs/viz.md).
 
