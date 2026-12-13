@@ -26,6 +26,8 @@ from pathlib import Path
 
 import pandas as pd
 
+from profile_smoothing import DEFAULT_GAIN_HYSTERESIS_M
+
 LINK = "https://www.openstreetmap.org/way/{}"
 # Diese Klassen landen nicht in den Kacheln (siehe build_pmtiles.sh, -j)
 NOT_IN_TILES = {"service", "footway", "path", "steps", "bridleway", "corridor", "construction", "proposed"}
@@ -46,13 +48,24 @@ def apply_variant(df: pd.DataFrame, variant: str) -> pd.DataFrame:
     """
     Ersetzt die Spalten der Hauptvariante durch die einer Glättungs-Variante,
     damit alle Auswertungen unverändert laufen. "sg" steht für die alte
-    Savitzky-Golay-Spalte (ohne Netto-Steigung).
+    Savitzky-Golay-Spalte (ohne Netto-Steigung), "endpunkt" für die Höhen nur an
+    den Enden des Ways, wie MATSim heute aus den Höhen der Linkknoten rechnet.
     """
     df = df.copy()
     if variant == "sg":
         df["gradient_wh_pct"] = df["gradient_smooth_pct"]
         for col in ("grade_wh_net_pct", "max_grade_wh_pct", "elevation_gain_wh_m", "elevation_loss_wh_m"):
             df[col] = float("nan")
+    elif variant == "endpunkt":
+        if "grade_endpoint_net_pct" not in df.columns:
+            raise SystemExit("Variante 'endpunkt' braucht die Spalte grade_endpoint_net_pct (neuere Läufe)")
+        df["gradient_wh_pct"] = df["gradient_endpoint_pct"]
+        df["grade_wh_net_pct"] = df["grade_endpoint_net_pct"]
+        df["max_grade_wh_pct"] = df["gradient_endpoint_pct"]
+        # Auf und Ab gibt es nur von Ende zu Ende; mit derselben Hysterese wie bei den Varianten
+        rise = df["grade_endpoint_net_pct"] / 100.0 * df["length_m"]
+        df["elevation_gain_wh_m"] = rise.where(rise >= DEFAULT_GAIN_HYSTERESIS_M, 0.0).where(rise.notna())
+        df["elevation_loss_wh_m"] = (-rise).where(-rise >= DEFAULT_GAIN_HYSTERESIS_M, 0.0).where(rise.notna())
     else:
         missing = [f"{variant}_{k}" for k in VARIANT_COLUMN_MAP if f"{variant}_{k}" not in df.columns]
         if missing:

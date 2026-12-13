@@ -37,6 +37,7 @@
 | `gradient_abs_avg_pct` | **Klassisch, roh:** längengewichtetes Mittel über \|dh\|/dl je Segment, also (gain + loss) / Länge. Empfindlich auf DGM-Rauschen. |
 | `gradient_smooth_pct` | **Klassisch, Savitzky-Golay** über `--smooth-window` Samples an den OSM-Knoten. Das Fenster zählt Samples, nicht Meter: Dicht gemappte Ways werden kaum geglättet, Ways mit weniger Samples als das Fenster bekommen keinen Wert. |
 | `gradient_endpoint_pct` | **Klassisch, Endpunkte:** \|h_Ende − h_Anfang\| / Länge. Rauschfest, blind für alles dazwischen. |
+| `grade_endpoint_net_pct` | Dasselbe mit Vorzeichen in Way-Richtung, wie MATSim heute die Steigung aus den Höhen der Linkknoten rechnet. Vergleichswert für den Benchmark (`#endpunkt`). |
 | `elevation_gain_m` / `elevation_loss_m` | Auf- und Abstieg auf dem Rohprofil der klassischen Metriken. |
 | `slope_1..4_fwd/bwd_pct` | Längenanteile in den Klassen 2–4 / 4–6 / 6–10 / 10+ %, je Richtung, auf dem Savitzky-Golay-Profil. |
 | `n_samples` | Zahl der Höhen-Samples der klassischen Metriken. |

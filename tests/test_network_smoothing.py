@@ -12,6 +12,10 @@ from network_smoothing import (
     parse_variant,
     per_way_variant,
     profile_metrics,
+    valhalla_class_grade,
+    valhalla_grade_class,
+    valhalla_structure_metrics,
+    valhalla_weighted_grade,
 )
 
 
@@ -118,10 +122,11 @@ def test_component_without_data_gets_no_value():
     assert np.isnan(z).all()
 
 
-def test_valhalla_zeroes_short_ways_and_names_parse():
+def test_grob60_zeroes_short_ways_and_names_parse():
     w = straight(0, 0, 8, 0, plane)
-    m = per_way_variant(parse_variant("valhalla"), w, None, None)
+    m = per_way_variant(parse_variant("grob60"), w, None, None)
     assert m["gradient"] == 0.0
+    assert parse_variant("valhalla").extern and not parse_variant("grob60").extern
     v = parse_variant("netz15_sigma300")
     assert (v.art, v.ell, v.sigma) == ("netz", 15.0, 300.0)
     assert parse_variant("netz30_ohne_trend").sigma is None
@@ -248,3 +253,59 @@ def test_curvature_triplets_across_a_straight_junction():
     *_, h1, _ = g.curvature_triplets()
     inner = sum(len(w.s) - 2 for w in (a, b, side))
     assert h1.size == inner + 1
+
+
+# ---------------------------------------------------------------------------
+# Valhalla nachgebaut
+# ---------------------------------------------------------------------------
+
+
+def slope(pct):
+    return lambda x, y: np.asarray(x, dtype=float) * pct / 100.0
+
+
+def test_valhalla_divides_short_edges_by_60_m():
+    # 30 m mit echten 10 %: Valhalla teilt den Höhenunterschied durch 60 m → 5 %,
+    # grob60 (früher „Valhalla-artig“) nimmt die echte Länge
+    w = straight(0, 0, 30, 0, slope(10.0))
+    m = per_way_variant(parse_variant("valhalla"), w, None, None)
+    assert m["net"] == pytest.approx(0.05, abs=1e-9)
+    assert m["max"] == pytest.approx(0.05, abs=1e-9)
+    assert per_way_variant(parse_variant("grob60"), w, None, None)["net"] == pytest.approx(0.10, abs=1e-6)
+    # unter 10 m: Steigung 0
+    assert per_way_variant(parse_variant("valhalla"), straight(0, 0, 8, 0, slope(10.0)), None, None)["net"] == 0.0
+
+
+def test_valhalla_splits_ways_into_edges_at_junctions():
+    # 100 m mit 6 %, Kreuzung nach 8 m: die 8-m-Kante zählt mit 0 %, die 92-m-Kante mit 5 %
+    whole = per_way_variant(parse_variant("valhalla"), straight(0, 0, 100, 0, slope(6.0)), None, None)
+    split = per_way_variant(parse_variant("valhalla"), straight(0, 0, 100, 0, slope(6.0), connectors=((7, 0.08),)),
+                            None, None)
+    assert whole["net"] == pytest.approx(0.05, abs=1e-9)
+    assert split["net"] == pytest.approx(0.92 * 0.05, abs=1e-9)
+
+
+def test_valhalla_weighted_grade_favours_ascent():
+    wg, up, down = valhalla_weighted_grade(np.array([0.0, 6.0, 0.0]))
+    # +10 % und −10 %: bergauf wiegt 1 + 10/7, bergab 1 − 10/17
+    assert wg == pytest.approx((10 * (1 + 10 / 7) - 10 * (1 - 10 / 17)) / ((1 + 10 / 7) + (1 - 10 / 17)))
+    assert (up, down) == pytest.approx((10.0, -10.0))
+    assert valhalla_grade_class(wg) == 10
+
+
+def test_valhalla_uses_masked_samples():
+    # 3 m Buckel unter einer Maske (Gewicht 0): grob60 überbrückt ihn, Valhalla sieht ihn
+    w = straight(0, 0, 120, 0, lambda x, y: np.where(np.abs(np.asarray(x) - 60.0) < 3.0, 3.0, 0.0))
+    w.w[np.abs(w.x - 60.0) < 3.0] = 0.0
+    assert per_way_variant(parse_variant("grob60"), w, None, None)["gradient"] == pytest.approx(0.0, abs=1e-9)
+    m = per_way_variant(parse_variant("valhalla"), w, None, None)
+    assert m["net"] == pytest.approx(valhalla_class_grade(7), abs=1e-9)  # ±5 % auf 60 m, energiegewichtet
+    assert m["gain"] == pytest.approx(3.0) and m["loss"] == pytest.approx(3.0)
+
+
+def test_valhalla_structure_grade_is_capped_at_three_percent():
+    m = valhalla_structure_metrics([(0.0, 0.0), (100.0, 10.0)], 100.0)
+    assert m["net"] == pytest.approx(valhalla_class_grade(8), abs=1e-9)
+    assert m["max"] == pytest.approx(0.03)
+    assert m["gain"] == pytest.approx(10.0)
+    assert valhalla_structure_metrics([(0.0, 0.0), (100.0, float("nan"))], 100.0) is None

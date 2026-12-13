@@ -13,8 +13,10 @@ Welche Glättung echte Steigungen am besten trifft, prüft `--varianten`: Es rec
 | `netz15_ohne_trend` (auch `netz10_…`, `netz30_…`) | **Netzglättung erster Ordnung:** dieselbe Netzrechnung, bestraft wird die Steigung: Σ (z_i − z_j)² / Δs plus Σ (m/ℓ²) · (z − r)² mit der Glättungslänge ℓ. Sehr ruhig, flacht aber echte kurze Rampen ab. |
 | `netz15`, `netz30`, `netz15_sigma300` | Netzglättung gegen einen flächigen Trend T (Gauß, σ 150 bzw. 300 m): Geglättet wird nur die Abweichung von T, eine geneigte Ebene bleibt exakt. Senken unter Brücken stecken allerdings im Trend. |
 | `trend25` | nur das flächig geglättete Gelände (σ 25 m), am Weg abgelesen |
-| `valhalla` | Rohhöhen alle 60 m, Steigung 0 unter 10 m, wie der Router Valhalla |
+| `valhalla` | **Der Router Valhalla nachgebaut** (Stand Dezember 2026), ohne unsere Masken und Plausibilitätsregeln: je Kante zwischen Kreuzungen Höhen alle 60 m ab dem Anfang plus das Ende, jede Abschnittssteigung durch 60 m geteilt (auch Reststücke und Kanten unter 60 m), energiegewichtet gemittelt (1 + g/7 bergauf, 1 + g/17 bergab) und auf Valhallas 4-bit-Klassen (rund 1,7 %) gerundet; unter 10 m 0. Brücken und Tunnel aus dem DGM an den Enden, auf ±3 % gekappt. |
+| `grob60` | Rohhöhen gleichmäßig alle höchstens 60 m je Way, echte Länge, Steigung 0 unter 10 m. Hieß bis Dezember 2026 `valhalla`, bildete Valhalla aber nicht ab. |
 | `roh` | Rohhöhen alle 5 m ohne Glättung, als Untergrenze |
+| Endpunkt (`#endpunkt`, keine eigene Variante) | Die klassische Spalte `gradient_endpoint_pct` mit Vorzeichen (`grade_endpoint_net_pct`): Höhen nur an den Enden des Ways, so wie MATSim heute die Steigung aus den Höhen der Linkknoten rechnet. Bauwerke 0, Höhen an Bauwerksanschlüssen verworfen, unter 15 m kein Wert. |
 
 **Bauwerke in allen Netz-Varianten:** Brücken, Tunnel, überdeckte Ways, kurze Brückenzufahrten (unter 40 m, auf `layer` > 0 unter 120 m), Ways, die mindestens zur Hälfte unter einer Brücke liegen, und kurze Ways, die für ihre Straßenklasse zu steil oder an einer Brücke sehr unsicher sind, zählen nur mit ihren Knoten, wie bei Robust. Bleibt ein Way dann über der Grenze seiner Straßenklasse, bekommt er auch hier keinen Wert. Bei Netz mit Krümmung bilden sie zusammen mit den maskierten 15 m an Brückenenden eine Lücke ohne Krümmungsterm, die gerade zwischen den letzten Messwerten beiderseits gefüllt wird. Verlängerte man dort die Steigung der letzten Messwerte, machte schon geringes Rauschen kurze Brücken steil.
 
@@ -24,7 +26,7 @@ Gelöst wird mit CG (Jacobi-Vorkonditionierung, Startwert aus der Netzglättung 
 
 ## Wie bewertet wird
 
-- **Testgebiet mit bekannter Wahrheit** (`synthetic_benchmark.py`): eine Kleinstadt mit Hügeln, Flusstal mit Brücken (Enden in OSM bis 3 m daneben), Trog mit Wänden, Dämmen mit echten kurzen Rampen, Bahndamm mit Durchfahrten (jede zweite 1,5 m abgesenkt, im DGM ein Buckel unter jedem Deck), Gräben, DGM-Fehlern und versetzter OSM-Geometrie (σ 1,8 m). Gemessen wird der Fehler gegen die Wahrheit, getrennt nach flachen, steilen und kurzen Ways, Brücken und der Netto-Steigung.
+- **Testgebiet mit bekannter Wahrheit** (`synthetic_benchmark.py`): eine Kleinstadt mit Hügeln, Flusstal mit Brücken (Enden in OSM bis 3 m daneben), Trog mit Wänden, Dämmen mit echten kurzen Rampen, Bahndamm mit Durchfahrten (jede zweite 1,5 m abgesenkt, im DGM ein Buckel unter jedem Deck), Gräben, DGM-Fehlern und versetzter OSM-Geometrie (σ 1,8 m). Gemessen wird der Fehler gegen die Wahrheit, getrennt nach flachen, steilen und kurzen Ways, Brücken und der Netto-Steigung, dazu der Längenanteil mit richtiger HBEFA-Klasse (0, ±2, ±4, ±6 %, Grenzen bei 1, 3 und 5 %), weil Emissionsmodelle damit rechnen.
 - **Echte Städte** (Workflow „Benchmark“, `compare_variants.py --rangliste`): Berlin (flach) und Stuttgart (hügelig, 210–550 m) ohne Wahrheit, aber mit Rauschboden auf sicher flachen Ways, kurzen steilen Ways, Abgleich mit OSM-`incline`-Tags, Anstieg je km, steilen Bauwerken und Stabilität über z13/z14/z15.
 
 ## Stand (13.12.2026, z14)

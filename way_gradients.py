@@ -7,6 +7,8 @@ Klassische Gradient-Spalten (vergleichbar mit früheren Runs):
 - gradient_smooth_pct: gleiche Methode auf Savitzky-Golay-geglättetem Profil
   (Fenster in Samples auf den OSM-Knoten).
 - gradient_endpoint_pct: |h_letzter_valid - h_erster_valid| / länge.
+- grade_endpoint_net_pct: dasselbe mit Vorzeichen in Way-Richtung, wie MATSims
+  gradient aus den Höhen der Linkknoten.
 
 Whittaker-Variante (neu, siehe profile_smoothing.py):
 - Profil gleichmäßig alle --wh-spacing-m Meter abgetastet, Glättungslänge in
@@ -82,6 +84,7 @@ from dem_sources import (
     sample_heights,  # noqa: F401  (Re-Export für bestehende Skripte)
 )
 from network_smoothing import (
+    MERGE_TOL_M,
     NetworkGraph,
     TrendGrid,
     WayProfile,
@@ -90,6 +93,8 @@ from network_smoothing import (
     plan_tiles,
     profile_metrics,
     solve_network,
+    valhalla_structure_metrics,
+    valhalla_way_metrics,
     variant_columns,
 )
 from underpasses import DEFAULT_BUFFER_M as DEFAULT_UNDERPASS_BUFFER_M
@@ -195,6 +200,7 @@ CSV_HEADER = [
     "gradient_abs_avg_pct",
     "gradient_smooth_pct",
     "gradient_endpoint_pct",
+    "grade_endpoint_net_pct",
     "elevation_gain_m",
     "elevation_loss_m",
     *_LADOT_FIELDS,
@@ -231,6 +237,7 @@ _FLOAT_COLS = (
     "gradient_abs_avg_pct",
     "gradient_smooth_pct",
     "gradient_endpoint_pct",
+    "grade_endpoint_net_pct",
     "elevation_gain_m",
     "elevation_loss_m",
     *_LADOT_FIELDS,
@@ -511,6 +518,7 @@ def compute_way_stats(
         "gradient_abs_avg": None,
         "gradient_smooth": None,
         "gradient_endpoint": None,
+        "gradient_endpoint_net": None,
         "elevation_gain_m": None,
         "elevation_loss_m": None,
         "n_samples": 0,
@@ -616,6 +624,7 @@ def compute_way_stats(
         endpoint_len = float(cumlen[finite_idx[-1]] - cumlen[finite_idx[0]])
         if endpoint_len > 0:
             result["gradient_endpoint"] = float(abs(h_last - h_first) / endpoint_len)
+            result["gradient_endpoint_net"] = float((h_last - h_first) / endpoint_len)
 
     if (
         result["gradient_smooth"] is not None
@@ -780,6 +789,7 @@ def build_row(rec: WayRecord, stats: dict, is_bridge_adjacent: bool) -> dict:
         "gradient_abs_avg_pct": pct(stats["gradient_abs_avg"]),
         "gradient_smooth_pct": pct(stats["gradient_smooth"]),
         "gradient_endpoint_pct": pct(stats["gradient_endpoint"]),
+        "grade_endpoint_net_pct": pct(stats.get("gradient_endpoint_net")),
         "elevation_gain_m": stats["elevation_gain_m"],
         "elevation_loss_m": stats["elevation_loss_m"],
         **stats["ladot_bins"],
@@ -811,7 +821,7 @@ def build_row(rec: WayRecord, stats: dict, is_bridge_adjacent: bool) -> dict:
 
 def csv_cells(row: dict) -> list:
     if row["is_bridge_or_tunnel"]:
-        old = [f"{row['length_m']:.2f}", "0.0", "0.0", "0.0", "0.0", "0.0",
+        old = [f"{row['length_m']:.2f}", "0.0", "0.0", "0.0", "0.0", "0.0", "0.0",
                *(["0.0"] * len(_LADOT_FIELDS)), 0, 1, 0, 0]
     else:
         old = [
@@ -819,6 +829,7 @@ def csv_cells(row: dict) -> list:
             fmt(row["gradient_abs_avg_pct"], 1),
             fmt(row["gradient_smooth_pct"], 1),
             fmt(row["gradient_endpoint_pct"], 1),
+            fmt(row["grade_endpoint_net_pct"], 1),
             fmt(row["elevation_gain_m"], 1),
             fmt(row["elevation_loss_m"], 1),
             *[fmt(row[f], 1) for f in _LADOT_FIELDS],
@@ -841,7 +852,7 @@ _CSV_SKIP = frozenset({"rohprofil", "dem_masked_iv"})
 def parquet_row(row: dict, tags: dict | None) -> dict:
     out = dict(row)
     if row["is_bridge_or_tunnel"]:
-        for c in ("gradient_abs_avg_pct", "gradient_smooth_pct", "gradient_endpoint_pct",
+        for c in ("gradient_abs_avg_pct", "gradient_smooth_pct", "gradient_endpoint_pct", "grade_endpoint_net_pct",
                   "elevation_gain_m", "elevation_loss_m", *_LADOT_FIELDS):
             out[c] = 0.0
     for c in _FLOAT_COLS:
@@ -900,7 +911,7 @@ def decoupled_stats(
     length = float(cum[-1])
     stats = {
         "length_m": length, "gradient_abs_avg": 0.0, "gradient_smooth": 0.0,
-        "gradient_endpoint": 0.0, "elevation_gain_m": 0.0, "elevation_loss_m": 0.0,
+        "gradient_endpoint": 0.0, "gradient_endpoint_net": 0.0, "elevation_gain_m": 0.0, "elevation_loss_m": 0.0,
         "n_samples": 0, "is_implausible": 0, "ladot_bins": {f: 0.0 for f in _LADOT_FIELDS},
         "wh": None,
     }
@@ -1187,6 +1198,30 @@ def network_tile_chunk(jobs: list) -> list:
             for profiles, core, names in jobs]
 
 
+def valhalla_variant_results(profiles: list[WayProfile], pending: list, sampler) -> list[dict | None]:
+    """
+    Valhalla nachgebaut (fremdes Verfahren): Rohprofil auch für Zufahrten und Ways
+    unter Brücken, Brücken und Tunnel aus dem DGM an ihren Kantenenden.
+    """
+    out: list[dict | None] = []
+    for pr, (rec, stats, _) in zip(profiles, pending):
+        if rec.decoupled and pr.ends_xy is not None:
+            x0, y0, x1, y1 = pr.ends_xy
+            pts_s, xs, ys = [0.0, pr.length], [x0, x1], [y0, y1]
+            for _nid, sc, xc, yc in pr.connectors:
+                if MERGE_TOL_M < sc < pr.length - MERGE_TOL_M:
+                    pts_s.append(sc)
+                    xs.append(xc)
+                    ys.append(yc)
+            hs = sampler(np.asarray(xs), np.asarray(ys))
+            out.append(valhalla_structure_metrics(list(zip(pts_s, (float(h) for h in hs))), pr.length))
+        else:
+            raw = stats.get("profile")
+            out.append(valhalla_way_metrics(raw["s"], raw["h"], pr.length, [c[1] for c in pr.connectors])
+                       if raw is not None and raw["s"].size >= 2 else None)
+    return out
+
+
 def compute_variants(
     pending: list[tuple[WayRecord, dict, bool]],
     variants: list,
@@ -1317,6 +1352,10 @@ def compute_variants(
             lines.append(f"Varianten: Trend σ {sigma:g} m auf {grids[sigma].values.size:,} Rasterpunkten "
                          f"({time.perf_counter() - t1:.1f} s).")
         for v in others:
+            if v.art == "valhalla":
+                results[v.name] = valhalla_variant_results(profiles, pending, sampler)
+                extras[v.name] = ""
+                continue
             t_vertex = grids[v.sigma].at(vx, vy) if v.art == "trend" else None
             res: list[dict | None] = [None] * len(profiles)
             for k, pr in enumerate(profiles):
@@ -1340,10 +1379,11 @@ def compute_variants(
                 m = None
             if m is not None and rec.decoupled and abs(m["net"]) > STEEP_STRUCTURE_LOG:
                 steep.append((abs(float(m["net"])), rec.osm_id, profiles[k].length))
-            if m is not None and rec.decoupled and abs(m["net"]) > max_structure_grade:
+            # Nachbauten fremder Verfahren (v.extern) behalten ihre Werte: unsere Regeln gehören nicht dazu
+            if m is not None and not v.extern and rec.decoupled and abs(m["net"]) > max_structure_grade:
                 m = None  # wie bei der Hauptvariante: lieber kein Wert als eine erfundene Steigung
             limit = stats.get("class_max_grade")
-            if m is not None and limit is not None and m["gradient"] > limit:
+            if m is not None and not v.extern and limit is not None and m["gradient"] > limit:
                 m = None  # too steep for its road class even in this method: no value, as in the main method
             stats.setdefault("variants", {})[v.name] = m
             n_ok += m is not None
