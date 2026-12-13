@@ -200,6 +200,7 @@ Welche Glättung die echten Steigungen am besten trifft, ist offen. `--varianten
 | Name | Verfahren |
 | --- | --- |
 | `netz15_ohne_trend` (auch `netz10_…`, `netz30_…`) | **Netzglättung:** eine Ausgleichsrechnung über alle Abtastpunkte des ganzen Netzes. An gemeinsamen Knoten teilen sich die Ways einen Punkt, jede Kreuzung hat also genau eine Höhe. Minimiert wird Σ (z_i − z_j)² / Δs über alle Abschnitte plus Σ (m/ℓ²) · (z − r)² über alle Punkte, mit der Glättungslänge ℓ. Brücken, Tunnel und überdeckte Ways haben keine Messwerte und laufen als Gerade zwischen ihren Enden. Gelöst mit CG, für Berlin in Sekunden. |
+| `netzk80` (auch `netzk40`) | **Netz mit Krümmung:** dieselbe Rechnung über das ganze Netz, bestraft wird aber die Krümmung statt der Steigung, wie bei Whittaker: Σ 2/(h₁+h₂) · ((z_c − z_b)/h₂ − (z_b − z_a)/h₁)² über Tripel aufeinanderfolgender Punkte plus Σ (m/λ) · (z − r)² mit λ = (L/2π)⁴ für die Grenzwellenlänge L. Tripel gibt es entlang jedes Ways und über Knoten hinweg zwischen Ways, die fast gerade (≥ 150°) weiterlaufen. In Lücken ohne Messwert (unter Brücken, an Brückenanschlüssen) setzt sich die Steigung fort, statt gerade überbrückt zu werden. |
 | `netz15`, `netz30`, `netz15_sigma300` | dieselbe Rechnung gegen einen flächigen Trend T (Gauß, σ 150 bzw. 300 m): geglättet wird nur die Abweichung von T, eine geneigte Ebene bleibt dadurch exakt (V6 aus dem Konzept „Höhen am Link“). Senken unter Brücken stecken allerdings im Trend. |
 | `trend25` | nur das flächig geglättete Gelände (σ 25 m), am Weg abgelesen |
 | `valhalla` | Rohhöhen alle 60 m, Steigung 0 unter 10 m, wie der Router Valhalla |
@@ -245,7 +246,7 @@ In der Viz:
 | --- | --- |
 | `tests.yml` | Unit- und End-to-end-Tests mit synthetischen Daten (inkl. manby-Build), bei jedem Push/PR. |
 | `gradients.yml` | Pro Region OSM-Extrakt → Mapterhorn-Ausschnitt → Steigungen → GeoParquet; dann zusammenführen, Grenz-Duplikate entfernen, MLT-PMTiles bauen, optional nach B2. Manuell (Regionen, Zoom, Name) oder monatlich für alle Länder. |
-| `benchmark-berlin.yml` | Berlin mit z14/z15 und drei Glättungslängen (optional Sonny-DTM), Vergleich als Job-Summary. Manuell oder per Label `benchmark` am PR. |
+| `benchmark.yml` | Eine Stadt mit allen Glättungs-Verfahren auf z13/z14/z15 (Städte in `pipeline/benchmark_staedte.json`: Berlin flach, Stuttgart hügelig), Rangliste, synthetisches Testgebiet, Ausreißer und OSM-Prüfung als Job-Summary und PR-Kommentar. Manuell (Stadt wählen) oder per Label am PR: `benchmark` für Berlin, `benchmark-stuttgart` für Stuttgart. |
 | `osm-cache.yml` | Hält den Berlin-Extrakt im Cache von `main` aktuell (montags, oder von Hand), damit PR-Benchmarks nicht von Geofabrik abhängen. |
 | `mirror-mapterhorn.yml` | Spiegelt einen Mapterhorn-Ausschnitt (Default Deutschland, z13–14) in den B2-Bucket. Erst mit `dry_run` die Größen ansehen. |
 
@@ -274,7 +275,7 @@ Die Runner für öffentliche Repos haben 4 vCPU, 16 GB RAM und 14 GB SSD bei max
 - `compare_variants.py` – Vergleich mehrerer Runs, Markdown-Ausgabe; `--rangliste` mit einer Zeile je Glättungs-Verfahren (`PFAD#VARIANTE`).
 - `find_outliers.py` – kurze, steile Ways mit OSM-Links, auch mit Werten anderer Verfahren als Spalten.
 - `synthetic_benchmark.py` – synthetisches Testgebiet mit bekannter Wahrheit für den Vergleich der Glättungs-Verfahren.
-- `network_smoothing.py` – die Glättungs-Varianten (Netzglättung, Trend, Valhalla-artig, roh).
+- `network_smoothing.py` – die Glättungs-Varianten (Netzglättung erster Ordnung und mit Krümmung, Trend, Valhalla-artig, roh).
 - `osm_checks.py` – OSM-Prüfung (Kreuzungen ohne Knoten, Höhensprünge an Knoten), genutzt von `way_gradients.py --diagnose-json`.
 - `analysis_export.py` – Analyse-Datei `<name>.analyse.json` neben den Kacheln: vorausgewählte Wege der ganzen Region und die OSM-Prüfung für den Analyse-Modus der Viz; `--markdown` für den Bericht.
 - `pipeline/` – Helfer für die Workflows (Regionsliste, Mapterhorn-Archive, Zusammenführen).

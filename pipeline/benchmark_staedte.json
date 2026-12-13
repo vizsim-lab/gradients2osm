@@ -1,0 +1,22 @@
+{
+  "berlin": {
+    "name": "Berlin",
+    "label": "benchmark",
+    "region": "berlin",
+    "geofabrik": "europe/germany/berlin",
+    "crs": "EPSG:25833",
+    "bbox": "",
+    "ersatz": "https://download.openstreetmap.fr/extracts/europe/germany/berlin-latest.osm.pbf https://download.openstreetmap.fr/extracts/europe/germany/berlin.osm.pbf",
+    "beschreibung": "flach, Landesgrenze"
+  },
+  "stuttgart": {
+    "name": "Stuttgart",
+    "label": "benchmark-stuttgart",
+    "region": "stuttgart-regbez",
+    "geofabrik": "europe/germany/baden-wuerttemberg/stuttgart-regbez",
+    "crs": "EPSG:25832",
+    "bbox": "9.03,48.69,9.32,48.87",
+    "ersatz": "",
+    "beschreibung": "hügelig (Kessel, 210–550 m), Rechteck um das Stadtgebiet aus dem Regierungsbezirk"
+  }
+}

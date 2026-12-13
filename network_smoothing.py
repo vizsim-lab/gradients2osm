@@ -18,6 +18,17 @@ die Höhen entlang des Ways werden:
   Ebene bleibt exakt. Ohne Trend ist t = 0. Brücken, Tunnel und überdeckte Ways
   haben keinen Messwert-Term und t = 0: Dort ergibt sich die Gerade zwischen den
   Anschlusshöhen.
+- ``netzk`` (Netz mit Krümmung): dieselbe Ausgleichsrechnung auf dem ganzen Netz,
+  aber bestraft wird die Krümmung statt der Steigung, wie bei Whittaker::
+
+      min  Σ_Tripel  2/(h₁+h₂) · ((z_c − z_b)/h₂ − (z_b − z_a)/h₁)²  +  Σ_Punkte (m_i / λ) · (z_i − r_i)²
+
+  mit λ = (L / 2π)⁴ für die Grenzwellenlänge L (wie die Whittaker-Variante).
+  Tripel sind drei aufeinanderfolgende Punkte eines Ways und, über Knoten
+  hinweg, Paare von Ways, die fast gerade weiterlaufen (≥ 150°). In Lücken ohne
+  Messwert (unter Brücken, an Brückenanschlüssen) setzt sich die Steigung fort,
+  statt gerade überbrückt zu werden – Senken und Rampen bleiben erhalten. Ein
+  winziger Steigungsterm bindet Punkte ohne Tripel (lose Enden) an ihre Nachbarn.
 - ``trend``: nur das flächig geglättete Höhenmodell (Gauß σ), an den Punkten
   abgelesen; Bauwerke als Gerade zwischen den Enden.
 - ``valhalla``: Rohprofil alle 60 m, Steigung 0 unter 10 m (wie Valhallas
@@ -37,6 +48,11 @@ from profile_smoothing import hysteresis_gain_loss, max_window_grade
 
 # Abstand, bis zu dem ein Knoten mit dem nächsten Abtastpunkt zusammenfällt
 MERGE_TOL_M = 0.5
+# netzk: Ways, die über einen Knoten mindestens so gerade weiterlaufen, teilen den Krümmungsterm
+STRAIGHT_DEG = 150.0
+# netzk: Gewicht (m²) des Steigungsterms, der Punkte ohne Tripel an ihre Nachbarn bindet;
+# entspricht einer Glättung von weniger als 2 m – praktisch keiner
+TIE_M2 = 1e-4
 
 VARIANT_FIELDS = ("gradient_pct", "net_pct", "max_pct", "gain_m", "loss_m")
 
@@ -44,18 +60,22 @@ VARIANT_FIELDS = ("gradient_pct", "net_pct", "max_pct", "gain_m", "loss_m")
 @dataclass(frozen=True)
 class Variant:
     name: str
-    art: str  # netz, trend, valhalla, roh
-    ell: float | None = None  # Glättungslänge (netz)
+    art: str  # netz, netzk, trend, valhalla, roh
+    ell: float | None = None  # Glättungslänge (netz) bzw. Grenzwellenlänge (netzk)
     sigma: float | None = None  # Trend: Gauß-σ in Metern; None = ohne Trend
     label: str = ""
 
 
 def parse_variant(name: str) -> Variant:
     """
-    Namen wie netz15, netz30_sigma300, netz15_ohne_trend, trend25, valhalla, roh.
+    Namen wie netz15, netz30_sigma300, netz15_ohne_trend, netzk80, trend25, valhalla, roh.
     Default-Trend der Netzglättung: σ = 150 m.
     """
     n = name.strip()
+    m = re.fullmatch(r"netzk(\d+(?:\.\d+)?)", n)
+    if m:
+        cutoff = float(m.group(1))
+        return Variant(n, "netzk", ell=cutoff, label=f"Netz mit Krümmung, {cutoff:g} m")
     m = re.fullmatch(r"netz(\d+(?:\.\d+)?)(?:_sigma(\d+(?:\.\d+)?))?(_ohne_trend)?", n)
     if m:
         ell = float(m.group(1))
@@ -69,7 +89,7 @@ def parse_variant(name: str) -> Variant:
         return Variant(n, "valhalla", label="Valhalla-artig (60 m)")
     if n == "roh":
         return Variant(n, "roh", label="Roh (5 m, ungeglättet)")
-    raise ValueError(f"Unbekannte Variante {name!r} (netz15, netz30, netz15_ohne_trend, trend25, valhalla, roh …)")
+    raise ValueError(f"Unbekannte Variante {name!r} (netz15, netz30, netz15_ohne_trend, netzk80, trend25, valhalla, roh …)")
 
 
 def variant_columns(variants: list[Variant]) -> list[str]:
@@ -313,6 +333,130 @@ class NetworkGraph:
         z = np.where(comp_data[labels], z, np.nan)
         return z, {"vertices": nv, "edges": int(c.size), "components": int(ncomp),
                    "iterations": iters[0], "converged": info == 0}
+
+
+    # -- Krümmung (netzk) ----------------------------------------------------
+    def curvature_triplets(self, straight_deg: float = STRAIGHT_DEG):
+        """
+        Tripel (a, b, c, h₁, h₂): drei aufeinanderfolgende Punkte eines Ways und,
+        über Knoten hinweg, zwei Ways, die fast gerade weiterlaufen.
+        """
+        nv = len(self.vx)
+        vx = np.asarray(self.vx)
+        vy = np.asarray(self.vy)
+        is_node = np.zeros(nv, dtype=bool)
+        if self.node_vertex:
+            is_node[np.fromiter(self.node_vertex.values(), dtype=np.int64)] = True
+        parts: list[tuple[np.ndarray, ...]] = []
+        half: dict[int, list[tuple[int, int]]] = {}  # Knoten-Vertex → [(Nachbar, Way)]
+        for w, seq in enumerate(self.way_seq):
+            if seq is None:
+                continue
+            v, sv = seq
+            if v.size < 2:
+                continue
+            h = np.diff(sv)
+            if v.size >= 3:
+                ok = (h[:-1] > 1e-6) & (h[1:] > 1e-6)
+                if ok.any():
+                    parts.append((v[:-2][ok], v[1:-1][ok], v[2:][ok], h[:-1][ok], h[1:][ok]))
+            for k in np.flatnonzero(is_node[v]).tolist():
+                if k > 0 and h[k - 1] > 1e-6:
+                    half.setdefault(int(v[k]), []).append((int(v[k - 1]), w))
+                if k < v.size - 1 and h[k] > 1e-6:
+                    half.setdefault(int(v[k]), []).append((int(v[k + 1]), w))
+        cos_lim = math.cos(math.radians(straight_deg))
+        xa, xb, xc, x1, x2 = [], [], [], [], []
+        for vtx, hs in half.items():
+            if len(hs) < 2:
+                continue
+            units = []
+            for nb, w in hs:
+                dx, dy = vx[nb] - vx[vtx], vy[nb] - vy[vtx]
+                d = math.hypot(dx, dy)
+                units.append((nb, w, d, dx / d if d > 1e-6 else 0.0, dy / d if d > 1e-6 else 0.0))
+            for i in range(len(units)):
+                for j in range(i + 1, len(units)):
+                    na, wa, da, ua, va = units[i]
+                    nc, wc, dc, uc, vc = units[j]
+                    if wa == wc or da <= 1e-6 or dc <= 1e-6:
+                        continue  # gleicher Way: steckt schon in den Tripeln oben
+                    if ua * uc + va * vc <= cos_lim:
+                        xa.append(na)
+                        xb.append(vtx)
+                        xc.append(nc)
+                        x1.append(da)
+                        x2.append(dc)
+        if xa:
+            parts.append((np.array(xa, dtype=np.int64), np.array(xb, dtype=np.int64), np.array(xc, dtype=np.int64),
+                          np.array(x1, dtype=float), np.array(x2, dtype=float)))
+        if not parts:
+            empty = np.zeros(0, dtype=np.int64)
+            return empty, empty, empty, np.zeros(0), np.zeros(0)
+        return tuple(np.concatenate(cols) for cols in zip(*parts))
+
+    def solve_curvature(self, cutoff_m: float, tol: float = 1e-8,
+                        straight_deg: float = STRAIGHT_DEG) -> tuple[np.ndarray, dict]:
+        """
+        Netz mit Krümmungsterm für die Grenzwellenlänge cutoff_m (siehe netzk).
+        Startwert ist die Netzglättung erster Ordnung; Vertices in Komponenten
+        ohne Messwert bekommen NaN.
+        """
+        from scipy.sparse import coo_matrix, diags
+        from scipy.sparse.csgraph import connected_components
+        from scipy.sparse.linalg import LinearOperator, cg
+
+        nv = len(self.vx)
+        a, b, c, h1, h2 = self.curvature_triplets(straight_deg)
+        wt = 2.0 / (h1 + h2)
+        ca, cb, cc = 1.0 / h1, -(1.0 / h1 + 1.0 / h2), 1.0 / h2
+        coef = (ca, cb, cc)
+        idx = (a, b, c)
+        rows, cols, vals = [], [], []
+        for p in range(3):
+            for q in range(3):
+                rows.append(idx[p])
+                cols.append(idx[q])
+                vals.append(wt * coef[p] * coef[q])
+        K = coo_matrix((np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols))), shape=(nv, nv)).tocsr()
+
+        # winziger Steigungsterm nur an Kanten zu Punkten ohne Tripel (lose Enden,
+        # kurze Bauwerke): bindet sie an ihre Nachbarn, ohne den Rest zu verbiegen
+        in_trip = np.zeros(nv, dtype=bool)
+        for arr in (a, b, c):
+            in_trip[arr] = True
+        i = np.asarray(self.ei, dtype=np.int64)
+        j = np.asarray(self.ej, dtype=np.int64)
+        e = np.asarray(self.ec, dtype=float) * TIE_M2 * ~(in_trip[i] & in_trip[j])
+        lap = coo_matrix((np.concatenate([-e, -e]), (np.concatenate([i, j]), np.concatenate([j, i]))), shape=(nv, nv)).tocsr()
+        deg = np.bincount(i, weights=e, minlength=nv) + np.bincount(j, weights=e, minlength=nv)
+
+        m = np.asarray(self.sum_m, dtype=float)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            r = np.where(m > 0, np.asarray(self.sum_mr) / np.where(m > 0, m, 1.0), np.nan)
+        lam = (cutoff_m / (2.0 * math.pi)) ** 4
+        dw = m / lam
+        A = K + lap + diags(deg + dw)
+        diag = A.diagonal()
+        eps = 1e-12 * (float(diag.mean()) if nv else 1.0)
+        A = A + diags(np.full(nv, eps))
+        rhs = dw * np.nan_to_num(r)
+
+        x0, _ = self.solve(15.0, None)
+        x0 = np.nan_to_num(x0)
+        inv = 1.0 / (diag + eps)
+        M = LinearOperator((nv, nv), matvec=lambda v: inv * v)
+        iters = [0]
+
+        def count(_):
+            iters[0] += 1
+
+        z, info = cg(A, rhs, x0=x0, rtol=tol, atol=0.0, M=M, maxiter=50_000, callback=count)
+        links = coo_matrix((np.ones(i.size), (i, j)), shape=(nv, nv))
+        ncomp, labels = connected_components(links, directed=False)
+        comp_data = np.bincount(labels, weights=m, minlength=ncomp) > 0
+        z = np.where(comp_data[labels], z, np.nan)
+        return z, {"vertices": nv, "triplets": int(a.size), "iterations": iters[0], "converged": info == 0}
 
 
 # ---------------------------------------------------------------------------

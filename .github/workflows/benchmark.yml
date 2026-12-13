@@ -1,16 +1,19 @@
-name: Benchmark Berlin
+name: Benchmark
 
-# Rechnet Berlin mit mehreren Glättungs-Verfahren (Whittaker mit/ohne Netzkontext,
-# Netzglättung mit/ohne Trend, Trend allein, Valhalla-artig, roh; z13/z14/z15,
-# optional Sonny-DTM), vergleicht sie in einer Rangliste, prüft sie zusätzlich an
-# einem synthetischen Testgebiet mit bekannter Wahrheit und listet kurze, steile
-# Ways. Der Bericht steht in der Job-Summary und – bei Pull Requests – als
-# Kommentar am PR.
-# Start: manuell oder per Label "benchmark" an einem Pull Request (läuft dann
-# auch bei jedem weiteren Push auf den PR, bis das Label entfernt wird).
+# Rechnet eine Stadt mit mehreren Glättungs-Verfahren (Whittaker mit/ohne
+# Netzkontext, Netzglättung mit/ohne Trend und mit Krümmung, Trend allein,
+# Valhalla-artig, roh; z13/z14/z15, optional Sonny-DTM), vergleicht sie in einer
+# Rangliste, prüft sie (bei Berlin) zusätzlich an einem synthetischen Testgebiet
+# mit bekannter Wahrheit und listet kurze, steile Ways. Der Bericht steht in der
+# Job-Summary und – bei Pull Requests – als Kommentar am PR.
 #
-# Optional: Repository-Variable SONNY_DTM_URL (GeoTIFF, z. B. ein Berlin-Ausschnitt
-# im B2-Bucket) für den Vergleich mit dem bisherigen Höhenmodell.
+# Städte: pipeline/benchmark_staedte.json (Berlin flach, Stuttgart hügelig).
+# Start: manuell (Stadt wählen) oder per Label am Pull Request: "benchmark" für
+# Berlin, "benchmark-stuttgart" für Stuttgart. Mit Label läuft er bei jedem
+# weiteren Push auf den PR wieder, bis das Label entfernt wird.
+#
+# Optional: Repository-Variable SONNY_DTM_URL (GeoTIFF, Berlin-Ausschnitt im
+# B2-Bucket) für den Vergleich mit dem bisherigen Höhenmodell.
 #
 # Gegenprobe (manuell anhaken oder Label "gegenprobe" am PR): rechnet z14 noch
 # einmal mit einem einzigen Prozess und prüft, dass das Ergebnis bitgleich ist.
@@ -18,6 +21,11 @@ name: Benchmark Berlin
 on:
   workflow_dispatch:
     inputs:
+      stadt:
+        description: Stadt (pipeline/benchmark_staedte.json)
+        type: choice
+        options: [berlin, stuttgart, beide]
+        default: berlin
       gegenprobe:
         description: "z14 zusätzlich mit einem Prozess rechnen und vergleichen"
         type: boolean
@@ -30,19 +38,53 @@ permissions:
 
 env:
   DEM_BASE: ${{ vars.DEM_BASE || 'https://download.mapterhorn.com/' }}
-  # Ersatz, falls Geofabrik nicht erreichbar ist und kein Vorrat da ist:
-  # der Spiegel von openstreetmap.fr (Zuschnitt nach Landesgrenze)
-  OSM_BERLIN_ERSATZ: >-
-    https://download.openstreetmap.fr/extracts/europe/germany/berlin-latest.osm.pbf
-    https://download.openstreetmap.fr/extracts/europe/germany/berlin.osm.pbf
   PMTILES_CLI_VERSION: 1.31.2
   # Glättungs-Varianten (network_smoothing.py): alle auf z14, die wichtigsten auch auf z13/z15
-  VARIANTEN_ALLE: netz10_ohne_trend,netz15_ohne_trend,netz30_ohne_trend,netz15,netz15_sigma300,netz30,trend25,valhalla,roh
-  VARIANTEN_ZOOM: netz15_ohne_trend,netz30_ohne_trend,netz15,netz30,valhalla,roh
+  VARIANTEN_ALLE: netz10_ohne_trend,netz15_ohne_trend,netz30_ohne_trend,netz15,netz15_sigma300,netz30,netzk80,netzk40,trend25,valhalla,roh
+  VARIANTEN_ZOOM: netz15_ohne_trend,netz30_ohne_trend,netz15,netz30,netzk80,valhalla,roh
 
 jobs:
+  # Welche Städte? Manuell die Auswahl; am PR die Städte, deren Label gesetzt ist
+  # (beim Setzen eines Labels nur diese Stadt, bei einem Push alle mit Label)
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      staedte: ${{ steps.p.outputs.staedte }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: p
+        env:
+          EVENT: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
+          NEUES_LABEL: ${{ github.event.label.name }}
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          WAHL: ${{ inputs.stadt }}
+        run: |
+          python3 - <<'EOF' >> "$GITHUB_OUTPUT"
+          import json, os
+          staedte = json.load(open("pipeline/benchmark_staedte.json"))
+          if os.environ["EVENT"] == "workflow_dispatch":
+              wahl = os.environ.get("WAHL") or "berlin"
+              auswahl = list(staedte) if wahl == "beide" else [wahl]
+          else:
+              labels = set(json.loads(os.environ.get("LABELS") or "[]"))
+              mit_label = [k for k, v in staedte.items() if v["label"] in labels]
+              neu = os.environ.get("NEUES_LABEL") or ""
+              if os.environ.get("ACTION") == "labeled":
+                  auswahl = [k for k in mit_label if staedte[k]["label"] == neu] or (mit_label if neu == "gegenprobe" else [])
+              else:
+                  auswahl = mit_label
+          print("staedte=" + json.dumps(auswahl))
+          EOF
+
   benchmark:
-    if: ${{ github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'benchmark') }}
+    needs: plan
+    if: ${{ needs.plan.outputs.staedte != '[]' }}
+    name: ${{ matrix.stadt }}
+    strategy:
+      fail-fast: false
+      matrix:
+        stadt: ${{ fromJSON(needs.plan.outputs.staedte) }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     permissions:
@@ -66,24 +108,47 @@ jobs:
           pipeline/fetch.sh "https://github.com/protomaps/go-pmtiles/releases/download/v${PMTILES_CLI_VERSION}/go-pmtiles_${PMTILES_CLI_VERSION}_Linux_x86_64.tar.gz" pmtiles.tar.gz
           sudo tar xzf pmtiles.tar.gz -C /usr/local/bin pmtiles
 
+      - name: Stadt
+        id: stadt
+        env:
+          STADT: ${{ matrix.stadt }}
+        run: |
+          python3 - <<'EOF'
+          import json, os
+          s = json.load(open("pipeline/benchmark_staedte.json"))[os.environ["STADT"]]
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out, open(os.environ["GITHUB_ENV"], "a") as env:
+              for k in ("name", "region", "geofabrik", "crs", "bbox", "ersatz", "beschreibung"):
+                  out.write(f"{k}={s[k]}\n")
+              env.write(f"CRS={s['crs']}\nSTADT_NAME={s['name']}\nTILESET={os.environ['STADT']}_benchmark\n")
+          EOF
+
       # Gleicher Vorrat wie „Steigungen rechnen“ (Straßen und Brücken, bis 7 Tage alt);
-      # Caches von main kann auch dieser PR lesen. Ersatz: Spiegel bei openstreetmap.fr
-      - name: OSM Berlin (Vorrat, sonst Geofabrik oder Spiegel)
+      # Caches von main kann auch dieser PR lesen
+      - name: OSM (Vorrat, sonst Geofabrik oder Spiegel)
         id: osm
         uses: ./.github/actions/osm-extrakt
         with:
-          region: berlin
-          geofabrik: europe/germany/berlin
+          region: ${{ steps.stadt.outputs.region }}
+          geofabrik: ${{ steps.stadt.outputs.geofabrik }}
           max-tage: ${{ vars.OSM_MAX_TAGE || '7' }}
-          ersatz: ${{ env.OSM_BERLIN_ERSATZ }}
+          ersatz: ${{ steps.stadt.outputs.ersatz }}
+
+      - name: Auf das Stadtgebiet zuschneiden
+        if: ${{ steps.stadt.outputs.bbox != '' }}
+        env:
+          BBOX: ${{ steps.stadt.outputs.bbox }}
+        run: |
+          osmium extract -b "$BBOX" input/highways.osm.pbf -o input/stadt.osm.pbf --overwrite
+          mv input/stadt.osm.pbf input/highways.osm.pbf
 
       - name: Quelle für den Bericht
         env:
           STAND: ${{ steps.osm.outputs.stand }}
           QUELLE: ${{ steps.osm.outputs.quelle }}
+          BESCHREIBUNG: ${{ steps.stadt.outputs.beschreibung }}
         run: |
           mkdir -p output
-          echo "<sub>OSM: Stand ${STAND} · ${QUELLE}</sub>" > output/osm_quelle.md
+          echo "<sub>${STADT_NAME} (${BESCHREIBUNG}) · OSM: Stand ${STAND} · ${QUELLE}</sub>" > output/osm_quelle.md
 
       - name: Höhendaten z13, z14 und z15 (Mapterhorn)
         run: |
@@ -98,7 +163,7 @@ jobs:
           variant() {
             name=$1; shift
             start=$SECONDS
-            uv run python way_gradients.py --pbf input/highways.osm.pbf --target-crs EPSG:25833 \
+            uv run python way_gradients.py --pbf input/highways.osm.pbf --target-crs "$CRS" \
               --out "output/$name.csv" --out-parquet "output/$name.parquet" "$@"
             echo "| $name | $(nproc) | $((SECONDS - start)) |" >> output/zeiten.md
             echo "::notice title=$name::$((SECONDS - start)) s mit $(nproc) Prozessen"
@@ -115,7 +180,9 @@ jobs:
           echo "::notice title=Varianten::6 Läufe über $(($(wc -l < output/z14.csv) - 1)) Ways in ${SECONDS} s"
 
       - name: Synthetisches Testgebiet (bekannte Wahrheit)
-        # Ein Fehler hier soll den Berlin-Bericht nicht verhindern
+        # Hängt nicht von der Stadt ab: nur beim Berlin-Lauf. Ein Fehler hier soll
+        # den Bericht nicht verhindern
+        if: ${{ matrix.stadt == 'berlin' }}
         continue-on-error: true
         run: |
           start=$SECONDS
@@ -127,7 +194,7 @@ jobs:
         if: ${{ inputs.gegenprobe || contains(github.event.pull_request.labels.*.name, 'gegenprobe') }}
         run: |
           start=$SECONDS
-          uv run python way_gradients.py --pbf input/highways.osm.pbf --target-crs EPSG:25833 \
+          uv run python way_gradients.py --pbf input/highways.osm.pbf --target-crs "$CRS" \
             --dem mapterhorn:input/dem14 --dem-zoom 14 --workers 1 --varianten "$VARIANTEN_ALLE" \
             --out output/z14_seriell.csv --out-parquet output/z14_seriell.parquet
           echo "| z14 (Gegenprobe) | 1 | $((SECONDS - start)) |" >> output/zeiten.md
@@ -139,13 +206,13 @@ jobs:
             exit 1
           fi
 
-      - name: Sonny-DTM (optional)
-        if: ${{ vars.SONNY_DTM_URL != '' }}
+      - name: Sonny-DTM (optional, nur Berlin)
+        if: ${{ vars.SONNY_DTM_URL != '' && matrix.stadt == 'berlin' }}
         env:
           SONNY_DTM_URL: ${{ vars.SONNY_DTM_URL }}
         run: |
           pipeline/fetch.sh "$SONNY_DTM_URL" input/sonny.tif
-          uv run python way_gradients.py --pbf input/highways.osm.pbf --target-crs EPSG:25833 \
+          uv run python way_gradients.py --pbf input/highways.osm.pbf --target-crs "$CRS" \
             --dem input/sonny.tif --out output/sonny.csv --out-parquet output/sonny.parquet
 
       - name: Bericht
@@ -176,13 +243,17 @@ jobs:
             --run z14_ohne_unterf=output/z14_ohne_unterf.parquet \
             --run "netz15=output/z14.parquet#netz15" --run "netz15_ohne_trend=output/z14.parquet#netz15_ohne_trend" \
             --run "netz30_ohne_trend=output/z14.parquet#netz30_ohne_trend" \
+            --run "netzk80=output/z14.parquet#netzk80" \
             --run z14=output/z14.parquet --markdown output/ausreisser.md
           uv run python analysis_export.py --parquet output/z14.parquet --diagnose output/z14_diagnose.json \
-            --out output/berlin_benchmark.analyse.json --markdown output/pruefung.md
+            --out "output/${TILESET}.analyse.json" --markdown output/pruefung.md
           {
+            echo "# Benchmark ${STADT_NAME}"
+            echo
             cat output/rangliste.md
             echo
-            if [ -f output/synthetisch.md ]; then cat output/synthetisch.md; else echo "_Synthetisches Testgebiet fehlgeschlagen, siehe Log._"; fi
+            if [ -f output/synthetisch.md ]; then cat output/synthetisch.md
+            elif [ "${{ matrix.stadt }}" = berlin ]; then echo "_Synthetisches Testgebiet fehlgeschlagen, siehe Log._"; fi
             echo
             cat output/ausreisser.md
             echo
@@ -214,16 +285,16 @@ jobs:
         run: gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file output/benchmark.md
 
       - name: Kacheln der Standardvariante (zum Anschauen in der Viz)
-        run: OUT_DIR=output viz/preprocessing/build_pmtiles.sh output/z14.parquet berlin_benchmark
+        run: OUT_DIR=output viz/preprocessing/build_pmtiles.sh output/z14.parquet "$TILESET"
 
       - uses: actions/upload-artifact@v7
         with:
-          name: benchmark-berlin
+          name: benchmark-${{ matrix.stadt }}
           path: |
             output/*.md
             output/*.parquet
-            output/berlin_benchmark.mlt.pmtiles
-            output/berlin_benchmark.analyse.json
+            output/${{ env.TILESET }}.mlt.pmtiles
+            output/${{ env.TILESET }}.analyse.json
           retention-days: 14
 
       - name: Kacheln nach B2 (falls Secrets gesetzt)
@@ -235,6 +306,6 @@ jobs:
         run: |
           uv tool install b2
           b2 account authorize > /dev/null
-          b2 file upload --no-progress "$B2_BUCKET_NAME" output/berlin_benchmark.mlt.pmtiles berlin_benchmark.mlt.pmtiles
-          b2 file upload --no-progress "$B2_BUCKET_NAME" output/berlin_benchmark.analyse.json berlin_benchmark.analyse.json
-          echo "Ansehen: https://vizsim-lab.github.io/gradients2osm/viz/?pmtiles=berlin_benchmark.mlt.pmtiles" >> "$GITHUB_STEP_SUMMARY"
+          b2 file upload --no-progress "$B2_BUCKET_NAME" "output/${TILESET}.mlt.pmtiles" "${TILESET}.mlt.pmtiles"
+          b2 file upload --no-progress "$B2_BUCKET_NAME" "output/${TILESET}.analyse.json" "${TILESET}.analyse.json"
+          echo "Ansehen: https://vizsim-lab.github.io/gradients2osm/viz/?pmtiles=${TILESET}.mlt.pmtiles" >> "$GITHUB_STEP_SUMMARY"
