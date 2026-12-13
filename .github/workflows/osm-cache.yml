@@ -1,34 +1,62 @@
-name: OSM-Vorrat Berlin
+name: OSM-Vorrat
 
-# Hält den gefilterten Berlin-Extrakt im Actions-Cache von main aktuell (wie
-# „Steigungen rechnen“: neu erst nach 7 Tagen). Caches von main können alle
-# Pull Requests lesen – der Benchmark hängt dann nicht davon ab, ob Geofabrik
-# gerade erreichbar ist.
+# Keeps the filtered extracts of all benchmark cities (pipeline/benchmark_staedte.json)
+# in the Actions cache of main, renewed after 7 days like „Steigungen rechnen“.
+# Only caches created on main can be read by every pull request; a PR run keeps
+# its own download to itself. With this stock the benchmarks do not depend on
+# Geofabrik being reachable.
 
 on:
   schedule:
-    - cron: '41 3 * * 1' # montags 03:41 UTC
+    - cron: '41 3 * * 1' # Mondays 03:41 UTC
+  push:
+    branches: [main]
+    paths:
+      - 'pipeline/benchmark_staedte.json'
+      - 'pipeline/osm_extract.sh'
+      - '.github/actions/osm-extrakt/**'
+      - '.github/workflows/osm-cache.yml'
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      staedte: ${{ steps.staedte.outputs.staedte }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: staedte
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json
+          cities = json.load(open("pipeline/benchmark_staedte.json", encoding="utf-8"))
+          rows = [{"stadt": k, "region": v["region"], "geofabrik": v["geofabrik"], "ersatz": v.get("ersatz", "")}
+                  for k, v in cities.items()]
+          print("staedte=" + json.dumps(rows))
+          PY
+
   vorrat:
+    needs: plan
+    name: ${{ matrix.stadt }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.staedte) }}
     steps:
       - uses: actions/checkout@v7
 
       - name: osmium-tool
         run: sudo apt-get update -qq && sudo apt-get install -y -qq osmium-tool
 
-      - name: OSM Berlin (Vorrat, sonst Geofabrik oder Spiegel)
+      - name: OSM (Vorrat, sonst Geofabrik oder Spiegel)
         uses: ./.github/actions/osm-extrakt
         with:
-          region: berlin
-          geofabrik: europe/germany/berlin
+          region: ${{ matrix.region }}
+          geofabrik: ${{ matrix.geofabrik }}
           max-tage: ${{ vars.OSM_MAX_TAGE || '7' }}
-          ersatz: >-
-            https://download.openstreetmap.fr/extracts/europe/germany/berlin-latest.osm.pbf
-            https://download.openstreetmap.fr/extracts/europe/germany/berlin.osm.pbf
+          ersatz: ${{ matrix.ersatz }}
