@@ -1638,6 +1638,41 @@ button {
   font-size: 0.7rem;
 }
 
+/* Hinweis passend zum Gerät: Maus oder Finger */
+.hint-touch { display: none; }
+@media (hover: none) and (pointer: coarse) {
+  .hint-pointer { display: none; }
+  .hint-touch { display: inline; }
+}
+
+/* Am Schreibtisch steht alles offen; auf dem Handy klappt der Block ein */
+.map-controls-more { display: none; }
+.map-controls-extra { display: contents; }
+
+.map-controls-more {
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 2px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 0.76rem;
+  cursor: pointer;
+}
+.map-controls-more svg {
+  width: 16px;
+  height: 16px;
+  margin-left: auto;
+  transition: transform 150ms ease;
+}
+.panel-map-controls.is-open .map-controls-more svg { transform: rotate(180deg); }
+.map-controls-more-state {
+  color: var(--accent);
+  font-weight: 600;
+}
+
 @media (max-width: 720px) {
   .routing-panel {
     top: auto;
@@ -1646,7 +1681,51 @@ button {
     left: 0;
     width: 100%;
     max-width: 100%;
-    max-height: 65vh;
+    max-height: 62vh;
     border-radius: 16px 16px 0 0;
+  }
+
+  /* Kopf: nur Titel und Knöpfe */
+  .routing-header { padding: 8px 12px; gap: 8px; }
+  .panel-kicker,
+  .panel-subtitle { display: none; }
+  #panel-title { margin: 0; font-size: 0.98rem; }
+  .pin-indicator-text { display: none; }
+
+  .analysis-navbar { padding: 4px 12px; }
+  .routing-content { padding: 10px 12px; gap: 10px; }
+
+  /* Unten bleibt nur die Wahl der Kenngröße stehen, der Rest klappt auf */
+  .panel-map-controls { padding: 6px 12px 8px; gap: 4px; }
+  .panel-map-controls-title { display: none; }
+  .metric-picker-btn { font-size: 0.78rem; padding: 6px 4px; min-height: 34px; }
+  .map-controls-more { display: flex; }
+  .map-controls-extra { display: none; }
+  .panel-map-controls.is-open .map-controls-extra {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-height: 36vh;
+    overflow-y: auto;
+    padding-bottom: 2px;
+  }
+
+  /* Quellenangabe läge sonst unter dem Panel: nach oben rechts */
+  .maplibregl-ctrl-bottom-right { top: 0; bottom: auto; }
+
+  /* Kartenauswahl nicht unter dem Panel: Knopf unter dem Zoom, aufgeklappt
+     oben über die Breite, höchstens bis dorthin, wo das Panel anfängt */
+  .map-settings-toggle { top: 128px; bottom: auto; left: 10px; }
+  .map-settings-panel {
+    top: 10px;
+    bottom: auto;
+    left: 10px;
+    right: 10px;
+    width: auto;
+    max-width: none;
+    max-height: calc(38vh - 20px);
+    overflow-y: auto;
+    padding: 10px 12px;
+    gap: 8px;
   }
 }

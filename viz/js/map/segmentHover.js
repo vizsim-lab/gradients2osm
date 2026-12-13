@@ -299,17 +299,19 @@ export function setupSegmentHover({ map, appState, mapterhornClient }) {
   async function pinWay({ regionId, osmId, properties, bbox }) {
     if (bbox) {
       const panel = document.getElementById('routing-panel');
-      const rect = panel && !panel.classList.contains('is-collapsed') ? panel.getBoundingClientRect() : null;
+      const rect = panel ? panel.getBoundingClientRect() : null;
       const canvasRect = canvas.getBoundingClientRect();
-      // Panel rechts über der Karte: so viel Rand lassen, dass der Weg daneben liegt
-      const right = rect && rect.left > canvasRect.left + canvasRect.width / 2
-        ? Math.min(canvasRect.width / 2, canvasRect.right - rect.left + 40)
-        : 60;
-      map.fitBounds([[bbox[0], bbox[1]], [bbox[2], bbox[3]]], {
-        padding: { top: 80, bottom: 80, left: 60, right },
-        maxZoom: 17,
-        duration: 600,
-      });
+      const padding = { top: 80, bottom: 80, left: 60, right: 60 };
+      if (rect && rect.width > canvasRect.width * 0.9) {
+        // Handy: Panel unten über die ganze Breite, der Weg kommt darüber
+        padding.top = 60;
+        padding.left = padding.right = 40;
+        padding.bottom = Math.min(canvasRect.height * 0.7, Math.max(40, canvasRect.bottom - rect.top + 30));
+      } else if (rect && rect.left > canvasRect.left + canvasRect.width / 2) {
+        // Panel rechts über der Karte: so viel Rand lassen, dass der Weg daneben liegt
+        padding.right = Math.min(canvasRect.width / 2, canvasRect.right - rect.left + 40);
+      }
+      map.fitBounds([[bbox[0], bbox[1]], [bbox[2], bbox[3]]], { padding, maxZoom: 17, duration: 600 });
       await waitForIdle(map);
     }
     const state = appState.getState();
