@@ -67,9 +67,10 @@ def world(tmp_path, monkeypatch):
     return state
 
 
-def run_entry(run_id, branch="feature/x", pr=17, repo=REPO):
-    return {"id": run_id, "head_branch": branch, "created_at": "2026-12-13T13:00:00Z",
-            "head_repository": {"full_name": repo}, "pull_requests": [{"number": pr}]}
+def run_entry(run_id, branch="feature/x", pr=17, repo=REPO, conclusion="success", started=None):
+    created = "2026-12-13T13:00:00Z"
+    return {"id": run_id, "head_branch": branch, "created_at": created, "run_started_at": started or created,
+            "conclusion": conclusion, "head_repository": {"full_name": repo}, "pull_requests": [{"number": pr}]}
 
 
 def test_new_benchmarks_come_in_and_the_published_main_dataset_stays(world, tmp_path):
@@ -101,6 +102,25 @@ def test_expired_artifact_keeps_the_published_city_and_forks_are_ignored(world, 
     datasets = pc.collect(REPO, tmp_path / "data", SITE, None)
     assert [(d["id"], d["lauf"]) for d in datasets] == [("stuttgart_benchmark", 3)]
     assert world["downloads"] == []
+
+
+def test_rerun_counts_from_its_last_start_failed_and_running_runs_do_not(world, tmp_path):
+    # Die API liefert nach Anlage sortiert. Lauf 6 ist älter als 7, hat aber im
+    # zweiten Versuch später gerechnet; 9 ist gescheitert, 10 läuft noch.
+    world["runs"] = [
+        run_entry(10, conclusion=None),
+        run_entry(9, conclusion="failure"),
+        run_entry(7, started="2026-12-13T14:00:00Z"),
+        run_entry(6, started="2026-12-14T09:00:00Z"),
+    ]
+    world["artifacts"] = {10: ["benchmark-berlin"], 9: ["benchmark-berlin"], 7: ["benchmark-berlin", "benchmark-stuttgart"],
+                          6: ["benchmark-berlin"]}
+    datasets = pc.collect(REPO, tmp_path / "data", SITE, None)
+    by_id = {d["id"]: d for d in datasets}
+    assert by_id["berlin_benchmark"]["lauf"] == 6
+    assert by_id["berlin_benchmark"]["stand"] == "2026-12-14"  # Tag des zweiten Versuchs
+    assert by_id["stuttgart_benchmark"]["lauf"] == 7
+    assert sorted(world["downloads"]) == [(6, "benchmark-berlin"), (7, "benchmark-stuttgart")]
 
 
 def test_same_run_as_online_is_not_downloaded_again(world, tmp_path):

@@ -16,10 +16,15 @@
 `pipeline/pages_collect.py` stellt die Kacheln zusammen:
 
 - **Hauptdatensatz:** die Kacheln des Laufs von „Steigungen rechnen“, der den Workflow aufruft. Sonst bleibt der bisher veröffentlichte.
-- **Benchmark-Städte:** je Stadt die Kacheln des jüngsten erfolgreichen Benchmarks aus diesem Repository (nicht aus Forks), mit allen Varianten und Analyse-Datei.
+- **Benchmark-Städte:** je Stadt die Kacheln des jüngsten erfolgreichen Benchmarks aus diesem Repository (nicht aus Forks), mit allen Varianten und Analyse-Datei. „Jüngster“ heißt zuletzt gestartet, so zählt auch ein Lauf, der erst nach „Re-run“ geklappt hat.
 - **Abgelaufene Artefakte** (Hauptlauf nach 7, Benchmark nach 14 Tagen) löschen nichts: Was online ist und kein neueres Artefakt hat, liest das Skript von der Seite und übernimmt es.
 
 Es schreibt `data/datasets.json` (alle Datensätze mit Label, Stand, Lauf, PR, Ausdehnung) und `data/regions.json` (Hauptdatensatz). Die Job-Summary verlinkt jeden Datensatz.
+
+## Benchmark am Pull Request
+
+- **Ein neues Label rechnet nur seine Stadt,** ein Push auf den PR alle Städte, deren Label gesetzt ist.
+- **Stand von `main`:** Gerechnet wird der Merge-Stand des PRs mit `main`. Den erneuert GitHub nach einem Merge auf `main` nicht zuverlässig: Am 13.12.2026 rechnete der Stuttgart-Lauf von #23 noch ohne das kurz davor gemergte #24. Soll ein Lauf das neue `main` enthalten, den PR vorher neu pushen, etwa auf `main` umsetzen.
 
 ## OSM-Vorrat
 

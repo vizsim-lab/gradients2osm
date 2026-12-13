@@ -56,6 +56,24 @@ def run_artifacts(repo: str, run_id: int) -> list[dict]:
     return [a for a in data.get("artifacts", []) if not a.get("expired")]
 
 
+def successful_runs(repo: str, workflow: str, max_runs: int) -> list[dict]:
+    """Erfolgreiche Läufe eines Workflows, der zuletzt gestartete zuerst.
+
+    Nicht über `?status=success`: Ein Lauf, der erst im zweiten Versuch klappt,
+    fehlt in dieser Liste (Benchmark Berlin zu #23, 13.12.2026). `conclusion`
+    gilt dagegen für den letzten Versuch, `run_started_at` für dessen Start, so
+    zählt ein neu gestarteter Lauf als jüngster.
+    """
+    runs = gh_json(f"repos/{repo}/actions/workflows/{workflow}/runs?per_page={max_runs}")
+    ok = [r for r in runs.get("workflow_runs", []) if r.get("conclusion") == "success"]
+    return sorted(ok, key=run_stand, reverse=True)
+
+
+def run_stand(run: dict) -> str:
+    """Start des letzten Versuchs (ISO-Zeit), ersatzweise der Anlage des Laufs."""
+    return run.get("run_started_at") or run.get("created_at") or ""
+
+
 def download_artifact(repo: str, run_id: int, name: str, dest: Path) -> None:
     subprocess.run(["gh", "run", "download", str(run_id), "-R", repo, "-n", name, "-D", str(dest)], check=True)
 
@@ -173,16 +191,15 @@ def from_hauptlauf(repo: str, run_id: int, out: Path, tmp: Path) -> dict | None:
     log(f"  haupt: {tiles.name} aus Lauf {run_id} ({label})")
     return {
         "id": "haupt", "art": "hauptlauf", "label": label, "file": tiles.name, "analyse": has_analyse,
-        "lauf": int(run_id), "stand": run.get("created_at", "")[:10],
+        "lauf": int(run_id), "stand": run_stand(run)[:10],
         "varianten": bool(meta.get("varianten")), "bbox": pmtiles_bounds(tiles),
     }
 
 
-def latest_benchmark_artifacts(repo: str, max_runs: int = 50) -> dict[str, tuple[dict, dict]]:
+def latest_benchmark_artifacts(repo: str, max_runs: int = 100) -> dict[str, tuple[dict, dict]]:
     """Je Stadt (run, artifact) des jüngsten erfolgreichen Benchmark-Laufs aus diesem Repository."""
-    runs = gh_json(f"repos/{repo}/actions/workflows/benchmark.yml/runs?status=success&per_page={max_runs}")
     found: dict[str, tuple[dict, dict]] = {}
-    for run in runs.get("workflow_runs", []):  # neueste zuerst
+    for run in successful_runs(repo, "benchmark.yml", max_runs):  # zuletzt gestartet zuerst
         if (run.get("head_repository") or {}).get("full_name") != repo:
             continue  # keine Kacheln aus Forks auf die Seite
         for art in run_artifacts(repo, run["id"]):
@@ -207,7 +224,7 @@ def from_benchmark(repo: str, stadt: str, run: dict, art: dict, out: Path, tmp: 
     log(f"  {did}: aus Lauf {run['id']} ({run.get('head_branch')})")
     return {
         "id": did, "art": "benchmark", "label": f"{STAEDTE[stadt]['name']} · Benchmark", "file": tiles.name,
-        "analyse": has_analyse, "lauf": int(run["id"]), "stand": run.get("created_at", "")[:10],
+        "analyse": has_analyse, "lauf": int(run["id"]), "stand": run_stand(run)[:10],
         "pr": prs[0]["number"] if prs else None, "zweig": run.get("head_branch"), "varianten": True,
         "bbox": pmtiles_bounds(tiles),
     }
@@ -233,8 +250,7 @@ def collect(repo: str, out: Path, site: str | None, hauptlauf: int | None, dry_r
         if haupt is None and "haupt" in known and not dry_run:
             haupt = known["haupt"] if keep_live(site, known["haupt"], out) else None
         if haupt is None and not hauptlauf:
-            runs = gh_json(f"repos/{repo}/actions/workflows/gradients.yml/runs?status=success&per_page=20")
-            for run in runs.get("workflow_runs", []):
+            for run in successful_runs(repo, "gradients.yml", 50):
                 if any(a["name"].startswith("tiles-") for a in run_artifacts(repo, run["id"])):
                     if dry_run:
                         log(f"  haupt: würde Lauf {run['id']} nehmen")
