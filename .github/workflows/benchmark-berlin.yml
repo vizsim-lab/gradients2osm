@@ -1,8 +1,11 @@
 name: Benchmark Berlin
 
-# Rechnet Berlin mit mehreren Varianten (mit/ohne Netzkontext und Zufahrten, z14/z15, optional
-# Sonny-DTM), vergleicht die Metriken und listet kurze, steile Ways. Der Bericht
-# steht in der Job-Summary und – bei Pull Requests – als Kommentar am PR.
+# Rechnet Berlin mit mehreren Glättungs-Verfahren (Whittaker mit/ohne Netzkontext,
+# Netzglättung mit/ohne Trend, Trend allein, Valhalla-artig, roh; z13/z14/z15,
+# optional Sonny-DTM), vergleicht sie in einer Rangliste, prüft sie zusätzlich an
+# einem synthetischen Testgebiet mit bekannter Wahrheit und listet kurze, steile
+# Ways. Der Bericht steht in der Job-Summary und – bei Pull Requests – als
+# Kommentar am PR.
 # Start: manuell oder per Label "benchmark" an einem Pull Request (läuft dann
 # auch bei jedem weiteren Push auf den PR, bis das Label entfernt wird).
 #
@@ -28,6 +31,9 @@ permissions:
 env:
   DEM_BASE: ${{ vars.DEM_BASE || 'https://download.mapterhorn.com/' }}
   PMTILES_CLI_VERSION: 1.31.2
+  # Glättungs-Varianten (network_smoothing.py): alle auf z14, die wichtigsten auch auf z13/z15
+  VARIANTEN_ALLE: netz10_ohne_trend,netz15_ohne_trend,netz30_ohne_trend,netz15,netz15_sigma300,netz30,trend25,valhalla,roh
+  VARIANTEN_ZOOM: netz15_ohne_trend,netz30_ohne_trend,netz15,netz30,valhalla,roh
 
 jobs:
   benchmark:
@@ -55,14 +61,39 @@ jobs:
           pipeline/fetch.sh "https://github.com/protomaps/go-pmtiles/releases/download/v${PMTILES_CLI_VERSION}/go-pmtiles_${PMTILES_CLI_VERSION}_Linux_x86_64.tar.gz" pmtiles.tar.gz
           sudo tar xzf pmtiles.tar.gz -C /usr/local/bin pmtiles
 
+      - name: Kalenderwoche für den OSM-Cache
+        id: woche
+        run: echo "kw=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+
+      # Derselbe OSM-Stand für alle Läufe einer Woche (vergleichbare Zahlen) und ein
+      # Ersatz, falls Geofabrik gerade nicht erreichbar ist
+      - name: OSM Berlin aus dem Cache
+        id: osm-cache
+        uses: actions/cache@v6
+        with:
+          path: input/berlin.osm.pbf
+          key: osm-berlin-${{ steps.woche.outputs.kw }}
+          restore-keys: osm-berlin-
+
       - name: OSM Berlin (Geofabrik)
+        env:
+          CACHE_HIT: ${{ steps.osm-cache.outputs.cache-hit }}
         run: |
           mkdir -p input output
-          pipeline/fetch.sh https://download.geofabrik.de/europe/germany/berlin/berlin-latest.osm.pbf input/berlin.osm.pbf
+          if [ "$CACHE_HIT" = "true" ]; then
+            echo "::notice title=OSM::Stand dieser Woche aus dem Cache"
+          elif pipeline/fetch.sh https://download.geofabrik.de/europe/germany/berlin/berlin-latest.osm.pbf input/berlin.neu.osm.pbf; then
+            mv input/berlin.neu.osm.pbf input/berlin.osm.pbf
+          elif [ -f input/berlin.osm.pbf ]; then
+            echo "::warning title=OSM::Geofabrik nicht erreichbar, nehme den letzten Stand aus dem Cache"
+          else
+            exit 1
+          fi
           osmium tags-filter input/berlin.osm.pbf w/highway -o input/highways.osm.pbf --overwrite
 
-      - name: Höhendaten z14 und z15 (Mapterhorn)
+      - name: Höhendaten z13, z14 und z15 (Mapterhorn)
         run: |
+          pipeline/extract_dem.sh input/highways.osm.pbf 13 input/dem13
           pipeline/extract_dem.sh input/highways.osm.pbf 14 input/dem14
           pipeline/extract_dem.sh input/highways.osm.pbf 15 input/dem15
 
@@ -78,18 +109,29 @@ jobs:
             echo "| $name | $(nproc) | $((SECONDS - start)) |" >> output/zeiten.md
             echo "::notice title=$name::$((SECONDS - start)) s mit $(nproc) Prozessen"
           }
+          variant z14           --dem mapterhorn:input/dem14 --dem-zoom 14 --varianten "$VARIANTEN_ALLE"
           variant z14_ohne_netz --dem mapterhorn:input/dem14 --dem-zoom 14 \
             --wh-anchor-max-len-m 0 --wh-approach-max-len-m 0 --wh-approach-layer-max-len-m 0
-          variant z14           --dem mapterhorn:input/dem14 --dem-zoom 14
-          variant z15           --dem mapterhorn:input/dem15 --dem-zoom 15
-          echo "::notice title=Varianten::3 Läufe über $(($(wc -l < output/z14.csv) - 1)) Ways in ${SECONDS} s"
+          variant z14_wh40      --dem mapterhorn:input/dem14 --dem-zoom 14 --wh-cutoff-m 40
+          variant z13           --dem mapterhorn:input/dem13 --dem-zoom 13 --varianten "$VARIANTEN_ZOOM"
+          variant z15           --dem mapterhorn:input/dem15 --dem-zoom 15 --varianten "$VARIANTEN_ZOOM"
+          echo "::notice title=Varianten::5 Läufe über $(($(wc -l < output/z14.csv) - 1)) Ways in ${SECONDS} s"
+
+      - name: Synthetisches Testgebiet (bekannte Wahrheit)
+        # Ein Fehler hier soll den Berlin-Bericht nicht verhindern
+        continue-on-error: true
+        run: |
+          start=$SECONDS
+          uv run python synthetic_benchmark.py --out output/synthetisch --zooms 13,14,15 \
+            --varianten "$VARIANTEN_ALLE" --markdown output/synthetisch.md
+          echo "| Testgebiet (3 Zoomstufen) | $(nproc) | $((SECONDS - start)) |" >> output/zeiten.md
 
       - name: Gegenprobe mit einem Prozess (optional)
         if: ${{ inputs.gegenprobe || contains(github.event.pull_request.labels.*.name, 'gegenprobe') }}
         run: |
           start=$SECONDS
           uv run python way_gradients.py --pbf input/highways.osm.pbf --target-crs EPSG:25833 \
-            --dem mapterhorn:input/dem14 --dem-zoom 14 --workers 1 \
+            --dem mapterhorn:input/dem14 --dem-zoom 14 --workers 1 --varianten "$VARIANTEN_ALLE" \
             --out output/z14_seriell.csv --out-parquet output/z14_seriell.parquet
           echo "| z14 (Gegenprobe) | 1 | $((SECONDS - start)) |" >> output/zeiten.md
           if cmp -s output/z14.csv output/z14_seriell.csv; then
@@ -111,17 +153,38 @@ jobs:
 
       - name: Bericht
         run: |
+          # Rangliste: ein Eintrag je Verfahren und Zoomstufe
+          ARGS=(--run "z14:wh=output/z14.parquet" --run "z14:wh_ohne_netz=output/z14_ohne_netz.parquet"
+                --run "z14:wh40=output/z14_wh40.parquet")
+          for v in ${VARIANTEN_ALLE//,/ }; do ARGS+=(--run "z14:$v=output/z14.parquet#$v"); done
+          ARGS+=(--run "z14:sg=output/z14.parquet#sg")
+          for z in 13 15; do
+            ARGS+=(--run "z$z:wh=output/z$z.parquet" --run "z$z:sg=output/z$z.parquet#sg")
+            for v in ${VARIANTEN_ZOOM//,/ }; do ARGS+=(--run "z$z:$v=output/z$z.parquet#$v"); done
+          done
+          uv run python compare_variants.py --rangliste "${ARGS[@]}" --markdown output/rangliste.md
+
           RUNS=()
           for name in z14_ohne_netz z14 z15 sonny; do
             if [ -f "output/$name.parquet" ]; then RUNS+=(--run "$name=output/$name.parquet"); fi
           done
           uv run python compare_variants.py "${RUNS[@]}" --markdown output/vergleich.md
           uv run python find_outliers.py --run z14_ohne_netz=output/z14_ohne_netz.parquet \
+            --run "netz15=output/z14.parquet#netz15" --run "netz15_ohne_trend=output/z14.parquet#netz15_ohne_trend" \
+            --run "netz30_ohne_trend=output/z14.parquet#netz30_ohne_trend" \
             --run z14=output/z14.parquet --markdown output/ausreisser.md
           {
-            cat output/vergleich.md
+            cat output/rangliste.md
+            echo
+            if [ -f output/synthetisch.md ]; then cat output/synthetisch.md; else echo "_Synthetisches Testgebiet fehlgeschlagen, siehe Log._"; fi
             echo
             cat output/ausreisser.md
+            echo
+            echo "<details><summary>Einzelheiten zur Hauptvariante (Abdeckung, Rauschboden, Stabilität, incline)</summary>"
+            echo
+            cat output/vergleich.md
+            echo
+            echo "</details>"
             echo
             echo "### Rechenzeit"
             echo

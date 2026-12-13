@@ -2,7 +2,9 @@ import {
   createAppState,
   GRADIENT_FILTER_MIN,
   GRADIENT_FILTER_MAX,
+  GRADIENT_METRICS,
   UNCERTAIN_MIN_PCT,
+  registerVariantMetrics,
 } from './js/state/appState.js';
 import {
   PREFERRED_GRADIENT_METRIC,
@@ -45,6 +47,32 @@ const appState = createAppState({ gradientMetric: PREFERRED_GRADIENT_METRIC });
 const mapterhornClient = createMapterhornClient();
 
 const mapApi = await initMap('map');
+
+// ── Glättungs-Varianten (falls die Kacheln welche tragen) ──────────────
+const variantPicker = document.getElementById('variant-picker');
+const variantSelect = document.getElementById('variant-select');
+const metricInfo = document.getElementById('metric-info');
+const variantMetrics = registerVariantMetrics(mapApi.variants ?? []);
+if (variantMetrics.length) {
+  for (const m of variantMetrics) {
+    const option = document.createElement('option');
+    option.value = m.id;
+    option.textContent = m.label;
+    variantSelect.appendChild(option);
+  }
+  variantPicker.hidden = false;
+  variantSelect.addEventListener('change', () => {
+    if (variantSelect.value) appState.setGradientMetric(variantSelect.value);
+  });
+}
+
+function syncMetricInfo(metricId) {
+  const metric = GRADIENT_METRICS.find((m) => m.id === metricId);
+  metricInfo.textContent = metric?.info ?? '';
+  const isVariant = Boolean(metric?.variant);
+  variantSelect.value = isVariant ? metricId : '';
+  variantSelect.classList.toggle('is-active', isVariant);
+}
 
 setupProfileView(appState);
 setupSegmentHover({ map: mapApi.map, appState, mapterhornClient });
@@ -129,6 +157,7 @@ buildingsToggle.addEventListener('change', (event) => {
 // ── State → map sync ────────────────────────────────────────────────────
 const initial = appState.getState();
 setMapGradientMetric(mapApi.map, initial.gradientMetric);
+syncMetricInfo(initial.gradientMetric);
 applyMapFilter(initial);
 setMapBasemap(mapApi.map, initial.basemap);
 setMapRelief(mapApi.map, initial.reliefEnabled);
@@ -156,6 +185,7 @@ appState.subscribe((state) => {
   if (metricChanged) {
     lastMetric = state.gradientMetric;
     setMapGradientMetric(mapApi.map, lastMetric);
+    syncMetricInfo(lastMetric);
   }
   if (metricChanged || rangeChanged) {
     lastMin = state.gradientFilterMin;

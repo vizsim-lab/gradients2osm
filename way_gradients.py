@@ -79,6 +79,15 @@ from dem_sources import (
     open_dem,
     sample_heights,  # noqa: F401  (Re-Export für bestehende Skripte)
 )
+from network_smoothing import (
+    NetworkGraph,
+    TrendGrid,
+    WayProfile,
+    parse_variant,
+    per_way_variant,
+    profile_metrics,
+    variant_columns,
+)
 from profile_smoothing import (
     DEFAULT_GAIN_HYSTERESIS_M,
     DEFAULT_WH_BRIDGE_BUFFER_M,
@@ -408,7 +417,7 @@ def _wh_block(
     m = wh_profile_metrics(h_u, w_u, step_u, total_len, params)
     if m is None:
         return None, None, None
-    raw = {"h": h_u, "w": w_u, "s": s_u, "step": step_u}
+    raw = {"h": h_u, "w": w_u, "s": s_u, "step": step_u, "x": xs_u, "y": ys_u}
     side = None
     offsets = lateral_offsets(xs_u, ys_u, params.uncert_lateral_m)
     if offsets is not None:
@@ -726,6 +735,11 @@ def build_row(rec: WayRecord, stats: dict, is_bridge_adjacent: bool) -> dict:
         "grade_uncert_pct": pct(uncert.get("grade_uncert")),
         "uncert_lateral_pct": pct(uncert.get("uncert_lateral")),
     }
+    for name, m in (stats.get("variants") or {}).items():
+        for field, key, scale, digits in (("gradient_pct", "gradient", 100.0, 2), ("net_pct", "net", 100.0, 2),
+                                          ("max_pct", "max", 100.0, 2), ("gain_m", "gain", 1.0, 2),
+                                          ("loss_m", "loss", 1.0, 2)):
+            row[f"{name}_{field}"] = None if m is None else _round(m[key] * scale, digits)
     return row
 
 
@@ -749,7 +763,11 @@ def csv_cells(row: dict) -> list:
         ]
     new = [fmt(row[f], 2 if f == "noise_rms_m" else 1) for f in WH_FIELDS]
     uncert = [fmt(row[f], 1) for f in UNCERT_FIELDS]
-    return [row["osm_id"], *old, *new, int(row["is_anchored"]), *uncert]
+    extra = [fmt(row[k], 2) for k in row if k not in _CSV_BASE_KEYS]
+    return [row["osm_id"], *old, *new, int(row["is_anchored"]), *uncert, *extra]
+
+
+_CSV_BASE_KEYS = frozenset(CSV_HEADER)
 
 
 def parquet_row(row: dict, tags: dict | None) -> dict:
@@ -864,6 +882,7 @@ class CalcSettings:
     smooth_polyorder: int
     steep_flag_pct: float
     wh: WhParams
+    keep_profiles: bool = False  # Rohprofile aller Ways zurückgeben (für --varianten)
 
 
 class CalcContext:
@@ -941,6 +960,8 @@ def pass_a_chunk(tasks: list[WayTask]) -> tuple[list[tuple[str, bool, dict]], di
             wh_mask_last_m=t.mask_last,
         )
         kind, is_adjacent = classify_way(stats, t, s.wh)
+        if s.keep_profiles:
+            stats["profile"] = stats["wh_raw"]
         if kind != "short":
             stats["wh_raw"] = None
         if stats["wh"] is not None:
@@ -1002,6 +1023,107 @@ class Runner:
             self.pool = None
 
 
+def compute_variants(
+    pending: list[tuple[WayRecord, dict, bool]],
+    variants: list,
+    to_metric: Transformer,
+    dem,
+    target_crs: str,
+    shared_nodes: set[int],
+    min_length_m: float,
+    max_structure_grade: float,
+) -> list[str]:
+    """
+    Rechnet die Glättungs-Varianten (network_smoothing.py) für alle Ways und
+    hängt sie als stats["variants"][name] an. Grundlage sind die Rohprofile aus
+    Pass A; Brücken/Tunnel/überdeckte Ways tragen nur ihre Knoten bei.
+    Gibt Zeilen fürs Log zurück.
+    """
+    import time
+
+    t0 = time.perf_counter()
+    profiles: list[WayProfile] = []
+    for rec, stats, _ in pending:
+        raw = stats.get("profile")
+        if not rec.decoupled and raw is not None and raw["s"].size >= 2:
+            s_arr, x_arr, y_arr = raw["s"], raw["x"], raw["y"]
+            conns = []
+            for i, (_h, _r, s_n) in (stats.get("node_elev") or {}).items():
+                nid = int(rec.node_ids[i])
+                if nid in shared_nodes:
+                    conns.append((nid, float(s_n), float(np.interp(s_n, s_arr, x_arr)), float(np.interp(s_n, s_arr, y_arr))))
+            profiles.append(WayProfile(length=float(stats["length_m"]), connectors=conns, s=s_arr, x=x_arr, y=y_arr,
+                                       r=raw["h"], w=raw["w"]))
+        else:
+            mx, my = to_metric.transform(rec.coords[:, 0], rec.coords[:, 1])
+            mx, my = np.asarray(mx, dtype=float), np.asarray(my, dtype=float)
+            cum = np.concatenate(([0.0], np.cumsum(np.hypot(np.diff(mx), np.diff(my)))))
+            conns = [(int(n), float(cum[k]), float(mx[k]), float(my[k]))
+                     for k, n in enumerate(rec.node_ids.tolist()) if n in shared_nodes]
+            profiles.append(WayProfile(length=float(cum[-1]), connectors=conns, structure=True,
+                                       ends_xy=(float(mx[0]), float(my[0]), float(mx[-1]), float(my[-1]))))
+
+    graph = NetworkGraph()
+    seq_of = [0] * len(profiles)
+    # Erst die Ways mit Messwerten, damit gemeinsame Knoten ihre genaue Lage bekommen
+    for k in [k for k, pr in enumerate(profiles) if not pr.structure] + [k for k, pr in enumerate(profiles) if pr.structure]:
+        graph.add_way(profiles[k])
+        seq_of[k] = len(graph.way_seq) - 1
+    vx, vy = np.asarray(graph.vx), np.asarray(graph.vy)
+    sum_m = np.asarray(graph.sum_m)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        r_vertex = np.where(sum_m > 0, np.asarray(graph.sum_mr) / np.where(sum_m > 0, sum_m, 1.0), np.nan)
+    lines = [f"Varianten: Netzgraph mit {len(vx):,} Punkten und {len(graph.ei):,} Kanten "
+             f"({time.perf_counter() - t0:.1f} s)."]
+
+    grids: dict[float, TrendGrid] = {}
+    to_dem = Transformer.from_crs(target_crs, dem.crs, always_xy=True)
+
+    def sampler(X, Y):
+        lx, ly = to_dem.transform(X, Y)
+        return dem.sample_points(np.asarray(lx), np.asarray(ly))
+
+    bbox = (float(vx.min()), float(vy.min()), float(vx.max()), float(vy.max())) if len(vx) else (0, 0, 1, 1)
+    for sigma in sorted({v.sigma for v in variants if v.sigma is not None}):
+        t1 = time.perf_counter()
+        grids[sigma] = TrendGrid.build(bbox, sigma, sampler)
+        lines.append(f"Varianten: Trend σ {sigma:g} m auf {grids[sigma].values.size:,} Rasterpunkten "
+                     f"({time.perf_counter() - t1:.1f} s).")
+
+    for v in variants:
+        t1 = time.perf_counter()
+        results: list[dict | None] = [None] * len(profiles)
+        if v.art == "netz":
+            trend = grids[v.sigma].at(vx, vy) if v.sigma is not None else None
+            z, info = graph.solve(v.ell, trend)
+            for k, pr in enumerate(profiles):
+                seq_v, seq_s = graph.way_seq[seq_of[k]]
+                results[k] = profile_metrics(seq_s, z[seq_v], pr.length)
+            extra = f", {info['iterations']} CG-Schritte" + ("" if info["converged"] else ", NICHT konvergiert")
+        else:
+            t_vertex = grids[v.sigma].at(vx, vy) if v.art == "trend" else None
+            for k, pr in enumerate(profiles):
+                if pr.structure:
+                    seq_v, _ = graph.way_seq[seq_of[k]]
+                    src = t_vertex if v.art == "trend" else r_vertex
+                    results[k] = per_way_variant(v, pr, None, (float(src[seq_v[0]]), float(src[seq_v[-1]])))
+                else:
+                    tr = grids[v.sigma].at(pr.x, pr.y) if v.art == "trend" else None
+                    results[k] = per_way_variant(v, pr, tr, None)
+            extra = ""
+        n_ok = 0
+        for k, (rec, stats, _) in enumerate(pending):
+            m = results[k]
+            if m is not None and (profiles[k].length < min_length_m or not np.isfinite(m["gradient"])):
+                m = None
+            if m is not None and rec.decoupled and abs(m["net"]) > max_structure_grade:
+                m = None  # wie bei der Hauptvariante: lieber kein Wert als eine erfundene Steigung
+            stats.setdefault("variants", {})[v.name] = m
+            n_ok += m is not None
+        lines.append(f"Variante {v.name}: {n_ok:,} Ways mit Wert ({time.perf_counter() - t1:.1f} s{extra}).")
+    return lines
+
+
 def default_workers() -> int:
     count = os.process_cpu_count() if hasattr(os, "process_cpu_count") else os.cpu_count()
     return max(1, count or 1)
@@ -1029,6 +1151,9 @@ def main() -> None:
                         help="Zoomstufe für PMTiles-Höhenquellen (Default 14 ≈ 3 m Pixel, 12,5 cm Höhenraster)")
     parser.add_argument("--dem-cache-tiles", type=int, default=DEFAULT_TILE_CACHE,
                         help="Anzahl dekodierter DEM-Kacheln im Speicher, pro Prozess (je ~1 MiB, Default 768)")
+    parser.add_argument("--varianten", default="",
+                        help=("Zusätzliche Glättungs-Varianten zum Vergleich, kommagetrennt: netz15, netz30, "
+                              "netz15_ohne_trend, netz15_sigma300, trend25, valhalla, roh (siehe network_smoothing.py)"))
     parser.add_argument("--workers", type=int, default=0,
                         help="Prozesse fürs Rechnen (Default 0 = alle verfügbaren Kerne, 1 = ohne Worker)")
     parser.add_argument("--out", required=True, type=Path, help="Ziel-CSV")
@@ -1088,6 +1213,12 @@ def main() -> None:
         raise SystemExit("--smooth-window muss eine ungerade Zahl >= 3 sein.")
     if args.smooth_polyorder >= args.smooth_window:
         raise SystemExit("--smooth-polyorder muss kleiner als --smooth-window sein.")
+    try:
+        variants = [parse_variant(v) for v in args.varianten.split(",") if v.strip()]
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+    csv_header = CSV_HEADER + variant_columns(variants)
+    pq_fields = PARQUET_FIELDS + [(c, pa.float64()) for c in variant_columns(variants)]
 
     args.pbf = resolve_input_path(args.pbf)
     dem_spec = resolve_dem_spec(args.dem)
@@ -1142,6 +1273,7 @@ def main() -> None:
         smooth_polyorder=args.smooth_polyorder,
         steep_flag_pct=args.steep_flag_threshold,
         wh=wh_params,
+        keep_profiles=bool(variants),
     )
     workers = args.workers if args.workers > 0 else default_workers()
 
@@ -1159,7 +1291,7 @@ def main() -> None:
     if args.out_parquet is not None:
         from geo_output import GeoParquetWriter
 
-        pq_writer = GeoParquetWriter(args.out_parquet, PARQUET_FIELDS, simplify_m=args.simplify_m)
+        pq_writer = GeoParquetWriter(args.out_parquet, pq_fields, simplify_m=args.simplify_m)
     fgb_rows: list[dict] = []
     fgb_coords: list[np.ndarray] = []
 
@@ -1172,6 +1304,13 @@ def main() -> None:
     else:
         junction_nodes = set()
     query_nodes = junction_nodes | decoupled_endnodes
+    shared_nodes: set[int] = set()
+    if variants and records:
+        # Für den Netzgraphen: alle Knoten, die sich mindestens zwei Ways teilen
+        all_nodes = np.concatenate([np.unique(r.node_ids) for r in records])
+        uniq, counts = np.unique(all_nodes, return_counts=True)
+        shared_nodes = set(uniq[counts >= 2].tolist())
+        query_nodes = query_nodes | shared_nodes
 
     # Endpunkte entkoppelter Ways im metrischen CRS – für den Brückenpuffer
     # auch bei Ways, die nicht direkt an der Brücke hängen.
@@ -1229,7 +1368,16 @@ def main() -> None:
     anchor_on = wh_params.anchor_max_len_m > 0
     dem_stats: dict[str, int] = defaultdict(int)
 
+    pending: list[tuple[WayRecord, dict, bool]] = []
+
     def emit(rec: WayRecord, stats: dict, bridge_adjacent: bool) -> None:
+        if variants:
+            # Varianten brauchen das ganze Netz: erst am Schluss schreiben
+            pending.append((rec, stats, bridge_adjacent))
+            return
+        write_row(rec, stats, bridge_adjacent)
+
+    def write_row(rec: WayRecord, stats: dict, bridge_adjacent: bool) -> None:
         row = build_row(rec, stats, bridge_adjacent)
         writer.writerow(csv_cells(row))
         if pq_writer is not None or args.out_fgb is not None:
@@ -1244,7 +1392,7 @@ def main() -> None:
     try:
         with args.out.open("w", newline="", encoding="utf-8") as fh:
             writer = csv.writer(fh)
-            writer.writerow(CSV_HEADER)
+            writer.writerow(csv_header)
 
             # Pass A: alle normalen Ways; Höhen an Kreuzungen sammeln
             with tqdm(total=len(records), desc="Rechnen", unit=" ways") as progress:
@@ -1357,6 +1505,14 @@ def main() -> None:
                     emit(rec, stats, True)
                 log.info("Brücken/Tunnel/überdeckt: %d Ways, %d davon interpoliert (%d unplausibel verworfen); "
                          "Zufahrten: %d von %d interpoliert.", len(deferred), n_ok, n_implausible, n_app, len(approaches))
+
+            if variants:
+                for line in compute_variants(pending, variants, to_metric, dem, args.target_crs, shared_nodes,
+                                             args.min_length_m, wh_params.structure_max_grade):
+                    log.info(line)
+                for rec, stats, is_adjacent in pending:
+                    write_row(rec, stats, is_adjacent)
+                pending.clear()
 
     except BaseException:
         runner.close(cancel=True)

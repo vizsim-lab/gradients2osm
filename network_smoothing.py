@@ -1,0 +1,379 @@
+"""
+Glättungs-Varianten zum Vergleich mit der Whittaker-Variante (profile_smoothing.py).
+
+Alle Varianten arbeiten auf denselben Rohdaten wie die Whittaker-Variante: dem
+gleichmäßig (≤ 5 m) abgetasteten Höhenprofil jedes Ways samt Gewichten (NoData
+und Brückenpuffer = 0) aus Pass A. Sie unterscheiden sich nur darin, wie daraus
+die Höhen entlang des Ways werden:
+
+- ``netz`` (V6 aus dem Konzept „Höhen am Link“): eine Ausgleichsrechnung auf dem
+  Graphen aller Abtastpunkte des ganzen Netzes. An gemeinsamen Knoten teilen sich
+  die Ways einen Punkt, jede Kreuzung hat also genau eine Höhe::
+
+      min  Σ_Kanten (z_i − z_j − t_ij)² / Δs_ij  +  Σ_Punkte (m_i / ℓ²) · (z_i − r_i)²
+
+  r ist die gemessene Höhe, m die Länge, für die ein Punkt steht. t_ij = T_i − T_j
+  ist die Höhendifferenz eines flächig geglätteten Höhenmodells T (Gauß σ): Die
+  Glättung zieht so nur Abweichungen vom großräumigen Hang glatt, eine geneigte
+  Ebene bleibt exakt. Ohne Trend ist t = 0. Brücken, Tunnel und überdeckte Ways
+  haben keinen Messwert-Term und t = 0: Dort ergibt sich die Gerade zwischen den
+  Anschlusshöhen.
+- ``trend``: nur das flächig geglättete Höhenmodell (Gauß σ), an den Punkten
+  abgelesen; Bauwerke als Gerade zwischen den Enden.
+- ``valhalla``: Rohprofil alle 60 m, Steigung 0 unter 10 m (wie Valhallas
+  elevationbuilder); Bauwerke als Gerade zwischen den Enden.
+- ``roh``: Rohprofil alle 5 m ohne Glättung, als Untergrenze.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from profile_smoothing import hysteresis_gain_loss, max_window_grade
+
+# Abstand, bis zu dem ein Knoten mit dem nächsten Abtastpunkt zusammenfällt
+MERGE_TOL_M = 0.5
+
+VARIANT_FIELDS = ("gradient_pct", "net_pct", "max_pct", "gain_m", "loss_m")
+
+
+@dataclass(frozen=True)
+class Variant:
+    name: str
+    art: str  # netz, trend, valhalla, roh
+    ell: float | None = None  # Glättungslänge (netz)
+    sigma: float | None = None  # Trend: Gauß-σ in Metern; None = ohne Trend
+    label: str = ""
+
+
+def parse_variant(name: str) -> Variant:
+    """
+    Namen wie netz15, netz30_sigma300, netz15_ohne_trend, trend25, valhalla, roh.
+    Default-Trend der Netzglättung: σ = 150 m.
+    """
+    n = name.strip()
+    m = re.fullmatch(r"netz(\d+(?:\.\d+)?)(?:_sigma(\d+(?:\.\d+)?))?(_ohne_trend)?", n)
+    if m:
+        ell = float(m.group(1))
+        sigma = None if m.group(3) else float(m.group(2) or 150.0)
+        label = f"Netz ℓ {ell:g} m" + (" ohne Trend" if sigma is None else (f", Trend σ {sigma:g} m" if m.group(2) else ""))
+        return Variant(n, "netz", ell=ell, sigma=sigma, label=label)
+    m = re.fullmatch(r"trend(\d+(?:\.\d+)?)", n)
+    if m:
+        return Variant(n, "trend", sigma=float(m.group(1)), label=f"Trend σ {float(m.group(1)):g} m")
+    if n == "valhalla":
+        return Variant(n, "valhalla", label="Valhalla-artig (60 m)")
+    if n == "roh":
+        return Variant(n, "roh", label="Roh (5 m, ungeglättet)")
+    raise ValueError(f"Unbekannte Variante {name!r} (netz15, netz30, netz15_ohne_trend, trend25, valhalla, roh …)")
+
+
+def variant_columns(variants: list[Variant]) -> list[str]:
+    return [f"{v.name}_{f}" for v in variants for f in VARIANT_FIELDS]
+
+
+# ---------------------------------------------------------------------------
+# Trend: flächig geglättetes Höhenmodell
+# ---------------------------------------------------------------------------
+
+
+class TrendGrid:
+    """Gauß-geglättetes Höhenmodell auf einem Raster im metrischen CRS."""
+
+    def __init__(self, x0: float, y0: float, spacing: float, values: np.ndarray) -> None:
+        self.x0, self.y0, self.spacing, self.values = x0, y0, spacing, values
+
+    @classmethod
+    def build(cls, bbox, sigma: float, sampler, spacing: float | None = None) -> "TrendGrid":
+        """
+        bbox = (xmin, ymin, xmax, ymax) im metrischen CRS; sampler(xs, ys) liefert
+        Höhen (NaN ohne Daten). Abgetastet wird zeilenweise in Bändern, damit der
+        Kachel-Cache der Höhenquelle trifft; NoData zählt in der Glättung nicht.
+        """
+        from scipy.ndimage import gaussian_filter
+
+        if spacing is None:
+            spacing = max(5.0, sigma / 2.0 if sigma <= 50 else sigma / 3.0)
+        # Rand: gaussian_filter reicht 4 σ weit; die Fortsetzung am Rand ist konstant,
+        # das Raster muss daher weiter als 4 σ über das Netz hinausreichen
+        margin = 5.0 * sigma
+        xs = np.arange(bbox[0] - margin, bbox[2] + margin + spacing, spacing)
+        ys = np.arange(bbox[1] - margin, bbox[3] + margin + spacing, spacing)
+        vals = np.empty((ys.size, xs.size))
+        band = max(1, int(1500.0 / spacing))
+        for r0 in range(0, ys.size, band):
+            yy = ys[r0:r0 + band]
+            X, Y = np.meshgrid(xs, yy)
+            vals[r0:r0 + band] = np.asarray(sampler(X.ravel(), Y.ravel()), dtype=float).reshape(X.shape)
+        ok = np.isfinite(vals)
+        s = sigma / spacing
+        num = gaussian_filter(np.where(ok, vals, 0.0), s, mode="nearest")
+        den = gaussian_filter(ok.astype(float), s, mode="nearest")
+        with np.errstate(invalid="ignore", divide="ignore"):
+            smooth = np.where(den > 1e-3, num / den, np.nan)
+        return cls(float(xs[0]), float(ys[0]), spacing, smooth)
+
+    def at(self, x: np.ndarray, y: np.ndarray) -> np.ndarray:
+        """Bilinear abgelesen; außerhalb des Rasters NaN."""
+        x = np.asarray(x, dtype=float)
+        y = np.asarray(y, dtype=float)
+        fc = (x - self.x0) / self.spacing
+        fr = (y - self.y0) / self.spacing
+        ny, nx = self.values.shape
+        c0 = np.floor(fc).astype(np.int64)
+        r0 = np.floor(fr).astype(np.int64)
+        inside = (c0 >= 0) & (r0 >= 0) & (c0 < nx - 1) & (r0 < ny - 1)
+        out = np.full(x.shape, np.nan)
+        if inside.any():
+            c, r = c0[inside], r0[inside]
+            dx, dy = fc[inside] - c, fr[inside] - r
+            v = self.values
+            out[inside] = ((1 - dx) * (1 - dy) * v[r, c] + dx * (1 - dy) * v[r, c + 1]
+                           + (1 - dx) * dy * v[r + 1, c] + dx * dy * v[r + 1, c + 1])
+        return out
+
+
+# ---------------------------------------------------------------------------
+# Netzgraph
+# ---------------------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class WayProfile:
+    """
+    Rohdaten eines Ways für die Varianten. Bei Bauwerken (oder Ways ohne
+    Höhendaten) fehlen die Abtastpunkte; dann zählen nur die Knoten.
+    """
+
+    length: float
+    # gemeinsame Knoten: (OSM-Knoten, Abstand entlang des Ways, x, y)
+    connectors: list[tuple[int, float, float, float]]
+    s: np.ndarray | None = None
+    x: np.ndarray | None = None
+    y: np.ndarray | None = None
+    r: np.ndarray | None = None
+    w: np.ndarray | None = None
+    structure: bool = False
+    # Lage der Enden (x0, y0, x1, y1) für Ways ohne Abtastpunkte
+    ends_xy: tuple[float, float, float, float] | None = None
+
+
+@dataclass
+class NetworkGraph:
+    """Graph aller Abtastpunkte: Kanten entlang der Ways, gemeinsame Knoten verbinden."""
+
+    vx: list[float] = field(default_factory=list)
+    vy: list[float] = field(default_factory=list)
+    sum_m: list[float] = field(default_factory=list)
+    sum_mr: list[float] = field(default_factory=list)
+    ei: list[int] = field(default_factory=list)
+    ej: list[int] = field(default_factory=list)
+    ec: list[float] = field(default_factory=list)
+    estruct: list[bool] = field(default_factory=list)
+    node_vertex: dict[int, int] = field(default_factory=dict)
+    # je Way: (Vertex-IDs entlang des Ways, Abstände)
+    way_seq: list[tuple[np.ndarray, np.ndarray] | None] = field(default_factory=list)
+    way_has_data: list[bool] = field(default_factory=list)
+
+    def _new_vertex(self, x: float, y: float) -> int:
+        self.vx.append(float(x))
+        self.vy.append(float(y))
+        self.sum_m.append(0.0)
+        self.sum_mr.append(0.0)
+        return len(self.vx) - 1
+
+    def _vertex_for_node(self, nid: int, x: float, y: float) -> int:
+        v = self.node_vertex.get(nid)
+        if v is None:
+            v = self._new_vertex(x, y)
+            self.node_vertex[nid] = v
+        return v
+
+    def _edge(self, a: int, b: int, ds: float, structure: bool) -> None:
+        if a == b or ds <= 1e-6:
+            return
+        self.ei.append(a)
+        self.ej.append(b)
+        self.ec.append(1.0 / ds)
+        self.estruct.append(structure)
+
+    def add_way(self, p: WayProfile) -> None:
+        if p.s is not None and p.s.size >= 2 and not p.structure:
+            self._add_ground(p)
+        else:
+            self._add_structure(p)
+
+    def _add_ground(self, p: WayProfile) -> None:
+        s, x, y, r, w = p.s, p.x, p.y, p.r, p.w
+        n = s.size
+        step = p.length / (n - 1)
+        mass = np.full(n, step)
+        mass[0] = mass[-1] = step / 2.0
+        mass = mass * np.where(np.isfinite(r), w, 0.0)
+        assign = [-1] * n
+        inserts: list[tuple[float, int]] = []
+        for nid, sc, xc, yc in p.connectors:
+            j = int(np.argmin(np.abs(s - sc)))
+            if abs(float(s[j]) - sc) <= MERGE_TOL_M and assign[j] == -1:
+                assign[j] = self._vertex_for_node(nid, xc, yc)
+            else:
+                inserts.append((sc, self._vertex_for_node(nid, xc, yc)))
+        for j in range(n):
+            if assign[j] == -1:
+                assign[j] = self._new_vertex(float(x[j]), float(y[j]))
+            if mass[j] > 0:
+                v = assign[j]
+                self.sum_m[v] += float(mass[j])
+                self.sum_mr[v] += float(mass[j] * r[j])
+        seq_s = np.concatenate([s, np.array([a for a, _ in inserts], dtype=float)])
+        seq_v = np.concatenate([np.asarray(assign, dtype=np.int64), np.array([b for _, b in inserts], dtype=np.int64)])
+        order = np.argsort(seq_s, kind="stable")
+        seq_s, seq_v = seq_s[order], seq_v[order]
+        for k in range(seq_s.size - 1):
+            self._edge(int(seq_v[k]), int(seq_v[k + 1]), float(seq_s[k + 1] - seq_s[k]), False)
+        self.way_seq.append((seq_v, seq_s))
+        self.way_has_data.append(bool(mass.sum() > 0))
+
+    def _add_structure(self, p: WayProfile) -> None:
+        pts: list[tuple[float, int]] = []
+        for nid, sc, xc, yc in sorted(p.connectors, key=lambda t: t[1]):
+            pts.append((sc, self._vertex_for_node(nid, xc, yc)))
+        ex = p.ends_xy or (0.0, 0.0, 0.0, 0.0)
+        if not any(abs(sc) <= 1e-6 for sc, _ in pts):
+            pts.append((0.0, self._new_vertex(ex[0], ex[1])))
+        if not any(abs(sc - p.length) <= 1e-6 for sc, _ in pts):
+            pts.append((p.length, self._new_vertex(ex[2], ex[3])))
+        pts.sort(key=lambda t: t[0])
+        for (sa, va), (sb, vb) in zip(pts, pts[1:]):
+            self._edge(va, vb, sb - sa, True)
+        self.way_seq.append((np.array([v for _, v in pts], dtype=np.int64), np.array([s for s, _ in pts], dtype=float)))
+        self.way_has_data.append(False)
+
+    # -- Lösen -------------------------------------------------------------
+    def solve(self, ell: float, trend: np.ndarray | None, tol: float = 1e-10) -> tuple[np.ndarray, dict]:
+        """
+        Löst das Ausgleichsproblem für die Glättungslänge ell; trend sind die
+        Trendhöhen T je Vertex (oder None). Vertices in Komponenten ohne
+        Messwert bekommen NaN.
+        """
+        from scipy.sparse import coo_matrix, diags
+        from scipy.sparse.csgraph import connected_components
+        from scipy.sparse.linalg import cg
+
+        nv = len(self.vx)
+        i = np.asarray(self.ei, dtype=np.int64)
+        j = np.asarray(self.ej, dtype=np.int64)
+        c = np.asarray(self.ec, dtype=float)
+        struct = np.asarray(self.estruct, dtype=bool)
+        m = np.asarray(self.sum_m, dtype=float)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            r = np.where(m > 0, np.asarray(self.sum_mr) / np.where(m > 0, m, 1.0), np.nan)
+
+        t = np.zeros(c.size)
+        if trend is not None:
+            ti, tj = trend[i], trend[j]
+            ok = ~struct & np.isfinite(ti) & np.isfinite(tj)
+            t[ok] = (ti - tj)[ok]
+
+        dw = m / (ell * ell)
+        lap = coo_matrix((np.concatenate([-c, -c]), (np.concatenate([i, j]), np.concatenate([j, i]))), shape=(nv, nv)).tocsr()
+        deg = np.bincount(i, weights=c, minlength=nv) + np.bincount(j, weights=c, minlength=nv)
+        diag = deg + dw
+        eps = 1e-9 * (float(diag.mean()) if nv else 1.0)
+        A = lap + diags(diag + eps)
+        b = dw * np.nan_to_num(r) + np.bincount(i, weights=c * t, minlength=nv) - np.bincount(j, weights=c * t, minlength=nv)
+
+        ncomp, labels = connected_components(lap, directed=False)
+        comp_data = np.bincount(labels, weights=m, minlength=ncomp) > 0
+        x0 = np.where(np.isfinite(r), r, 0.0)
+        # Startwert: Komponentenmittel der Messwerte, damit CG schnell konvergiert
+        cm = np.bincount(labels, weights=np.nan_to_num(r) * m, minlength=ncomp)
+        cw = np.bincount(labels, weights=m, minlength=ncomp)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            mean_c = np.where(cw > 0, cm / np.where(cw > 0, cw, 1.0), 0.0)
+        x0 = np.where(np.isfinite(r), r, mean_c[labels])
+        if trend is not None:
+            tr = np.where(np.isfinite(trend), trend, np.nan)
+            # Ohne Messwert: Trend als Start
+            x0 = np.where(np.isfinite(r), r, np.where(np.isfinite(tr), tr, x0))
+        inv = 1.0 / (diag + eps)
+        from scipy.sparse.linalg import LinearOperator
+
+        M = LinearOperator((nv, nv), matvec=lambda v: inv * v)
+        iters = [0]
+
+        def count(_):
+            iters[0] += 1
+
+        z, info = cg(A, b, x0=x0, rtol=tol, atol=0.0, M=M, maxiter=20_000, callback=count)
+        z = np.where(comp_data[labels], z, np.nan)
+        return z, {"vertices": nv, "edges": int(c.size), "components": int(ncomp),
+                   "iterations": iters[0], "converged": info == 0}
+
+
+# ---------------------------------------------------------------------------
+# Kennzahlen
+# ---------------------------------------------------------------------------
+
+
+def profile_metrics(s: np.ndarray, z: np.ndarray, length: float, spacing: float = 5.0,
+                    window_m: float = 50.0, hysteresis_m: float = 0.5) -> dict | None:
+    """Kennzahlen eines Höhenverlaufs z(s) (Bruchteile bzw. Meter), wie bei der Whittaker-Variante."""
+    ok = np.isfinite(z)
+    if length <= 0 or ok.sum() < 2:
+        return None
+    s, z = s[ok], z[ok]
+    if s[-1] - s[0] <= 0:
+        return None
+    n_u = max(2, int(math.ceil(length / spacing)) + 1)
+    su = np.linspace(0.0, length, n_u)
+    zu = np.interp(su, s, z)
+    step = length / (n_u - 1)
+    gain, loss = hysteresis_gain_loss(zu, hysteresis_m)
+    return {
+        "gradient": float(np.sum(np.abs(np.diff(zu)))) / length,
+        "net": float(zu[-1] - zu[0]) / length,
+        "max": max_window_grade(zu, step, window_m),
+        "gain": gain,
+        "loss": loss,
+    }
+
+
+def raw_profile(p: WayProfile) -> tuple[np.ndarray, np.ndarray] | None:
+    """Gemessene Höhen ohne Lücken (linear überbrückt)."""
+    if p.s is None or p.r is None:
+        return None
+    ok = np.isfinite(p.r) & (p.w > 0)
+    if ok.sum() < 2:
+        return None
+    return p.s, np.interp(p.s, p.s[ok], p.r[ok])
+
+
+def per_way_variant(v: Variant, p: WayProfile, trend_at_samples: np.ndarray | None,
+                    end_heights: tuple[float, float] | None) -> dict | None:
+    """Varianten ohne Netz: trend, valhalla, roh. end_heights für Bauwerke."""
+    if p.structure or p.s is None:
+        if end_heights is None or not all(np.isfinite(end_heights)):
+            return None
+        return profile_metrics(np.array([0.0, p.length]), np.array(end_heights, dtype=float), p.length)
+    if v.art == "trend":
+        if trend_at_samples is None:
+            return None
+        return profile_metrics(p.s, trend_at_samples, p.length)
+    raw = raw_profile(p)
+    if raw is None:
+        return None
+    s, r = raw
+    if v.art == "roh":
+        return profile_metrics(s, r, p.length)
+    if v.art == "valhalla":
+        if p.length < 10.0:
+            return {"gradient": 0.0, "net": 0.0, "max": 0.0, "gain": 0.0, "loss": 0.0}
+        n = max(2, int(math.ceil(p.length / 60.0)) + 1)
+        sv = np.linspace(0.0, p.length, n)
+        return profile_metrics(sv, np.interp(sv, s, r), p.length)
+    raise ValueError(v.art)

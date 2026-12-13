@@ -100,6 +100,7 @@ Allein die Rundung erzeugt auf z13 bei 10 m Abstand rund 1 % Steigungsrauschen, 
 | `--dem-zoom` | `14` | Zoomstufe für PMTiles-Quellen. |
 | `--dem-cache-tiles` | `768` | Dekodierte DEM-Kacheln im Speicher, pro Prozess (je ~1 MiB). |
 | `--workers` | `0` | Prozesse fürs Rechnen; `0` = alle verfügbaren Kerne, `1` = alles im eigenen Prozess. |
+| `--varianten` | — | Zusätzliche Glättungs-Verfahren zum Vergleich, kommagetrennt (siehe unten). |
 | `--out` | *required* | Ziel-CSV. |
 | `--out-parquet` | — | GeoParquet (WKB, GeoParquet 1.1), streamend geschrieben; liest manby direkt. |
 | `--out-fgb` | — | FlatGeobuf für QGIS (hält alle Records im Speicher). |
@@ -166,6 +167,24 @@ Nicht jede Steigung ist gleich belastbar. `grade_uncert_pct` schätzt, um wie vi
 
 Beide Teile werden quadratisch addiert. Für kurze Ways, die an den Nachbarhöhen verankert wurden, gilt weiter die Unsicherheit des eigenen Profils: Sie beschreibt, wie unübersichtlich das DGM an dieser Stelle ist. Interpolierte Brücken und Zufahrten haben keinen eigenen Wert.
 
+### Glättungs-Verfahren im Vergleich
+
+Welche Glättung die echten Steigungen am besten trifft, ist offen. `--varianten` rechnet deshalb weitere Verfahren im selben Lauf mit, auf denselben Rohdaten (alle 5 m abgetastet, gleiche Masken an Brücken). Je Verfahren kommen `<name>_gradient_pct`, `_net_pct`, `_max_pct`, `_gain_m` und `_loss_m` dazu; die Hauptspalten bleiben unverändert.
+
+| Name | Verfahren |
+| --- | --- |
+| `netz15_ohne_trend` (auch `netz10_…`, `netz30_…`) | **Netzglättung:** eine Ausgleichsrechnung über alle Abtastpunkte des ganzen Netzes. An gemeinsamen Knoten teilen sich die Ways einen Punkt, jede Kreuzung hat also genau eine Höhe. Minimiert wird Σ (z_i − z_j)² / Δs über alle Abschnitte plus Σ (m/ℓ²) · (z − r)² über alle Punkte, mit der Glättungslänge ℓ. Brücken, Tunnel und überdeckte Ways haben keine Messwerte und laufen als Gerade zwischen ihren Enden. Gelöst mit CG, für Berlin in Sekunden. |
+| `netz15`, `netz30`, `netz15_sigma300` | dieselbe Rechnung gegen einen flächigen Trend T (Gauß, σ 150 bzw. 300 m): geglättet wird nur die Abweichung von T, eine geneigte Ebene bleibt dadurch exakt (V6 aus dem Konzept „Höhen am Link“). Senken unter Brücken stecken allerdings im Trend. |
+| `trend25` | nur das flächig geglättete Gelände (σ 25 m), am Weg abgelesen |
+| `valhalla` | Rohhöhen alle 60 m, Steigung 0 unter 10 m, wie der Router Valhalla |
+| `roh` | Rohhöhen alle 5 m ohne Glättung, als Untergrenze |
+
+Für die Varianten hält der Lauf alle Profile im Speicher und schreibt erst am Schluss; gedacht ist das für Vergleiche an einzelnen Städten, nicht für ganz Deutschland.
+
+Bewertet wird zweimal:
+- **`synthetic_benchmark.py`:** eine Kleinstadt mit bekannter Wahrheit: Hügel, Flusstal mit Brücken (Enden in OSM bis 3 m daneben), Trog mit Wänden, Dämme mit echten kurzen Rampen, Gräben, Fehler im DGM, versetzte OSM-Geometrie (σ 1,8 m). Der Bericht zeigt je Verfahren den Fehler gegen die Wahrheit, getrennt nach flachen, steilen und kurzen Ways, Brücken und der Netto-Steigung.
+- **Berlin-Benchmark:** `compare_variants.py --rangliste` mit Rauschboden, kurzen steilen Ways, OSM-`incline`, Anstieg je km, steilen Brücken und Stabilität über z13/z14/z15.
+
 ### Brücken, Tunnel, überdeckte Strecken
 
 Das DEM zeigt dort das Gelände unter bzw. über dem Bauwerk. Die klassischen Spalten bleiben 0. Für die Whittaker-Spalten werden die Knoten der entkoppelten Ways zwischen den Höhen der Anschluss-Ways interpoliert (harmonische Interpolation je Zusammenhangskomponente, für eine einfache Kette linear entlang der Strecke). GraphHopper und openrouteservice interpolieren Brücken und Tunnel ebenso.
@@ -184,6 +203,7 @@ In der Viz:
 - Metrik **„Robust"** färbt nach `gradient_wh_pct`. Sie ist Standard, sobald neue Kacheln geladen sind (per `data/regions.json` oder `?pmtiles=`); die alten v02-Kacheln haben sie nicht.
 - Ways ohne Wert in der gewählten Metrik sind **grau** statt als 0 % eingefärbt.
 - Ways mit `grade_uncert_pct` ab 2 Prozentpunkten (`UNCERTAIN_MIN_PCT` in `viz/js/state/appState.js`) sind **gestrichelt** und blasser. In der Legende lassen sie sich auch ausblenden oder normal zeichnen; das Panel zeigt beim Überfahren „± x %“.
+- Tragen die Kacheln Glättungs-Varianten (`--varianten`, im Workflow „Steigungen rechnen“ das Feld `varianten`), erscheint unter den Metriken die Auswahl **„Variante zum Vergleich“**. Unter der Auswahl steht zu jeder Metrik und Variante eine kurze Methodik; beim Überfahren listet das Panel die Werte aller Varianten. Die Varianten liest die Viz aus den Feldern im PMTiles-Header.
 - Das Live-Profil nutzt Mapterhorn z14 bilinear, also dieselbe Stufe wie die Pipeline.
 - `?pmtiles=<url>` (auch mehrere, kommagetrennt) zeigt beliebige Archive an, z. B. ein frisch gebautes Tileset aus dem Bucket.
 
@@ -215,7 +235,10 @@ Die Runner für öffentliche Repos haben 4 vCPU, 16 GB RAM und 14 GB SSD bei max
 ## Werkzeuge im Repo
 
 - `analyze_gradients.py` – Plausibilitäts-Check einer CSV (Verteilungen, Rauschboden, Beispiele).
-- `compare_variants.py` – Vergleich mehrerer Runs, Markdown-Ausgabe.
+- `compare_variants.py` – Vergleich mehrerer Runs, Markdown-Ausgabe; `--rangliste` mit einer Zeile je Glättungs-Verfahren (`PFAD#VARIANTE`).
+- `find_outliers.py` – kurze, steile Ways mit OSM-Links, auch mit Werten anderer Verfahren als Spalten.
+- `synthetic_benchmark.py` – synthetisches Testgebiet mit bekannter Wahrheit für den Vergleich der Glättungs-Verfahren.
+- `network_smoothing.py` – die Glättungs-Varianten (Netzglättung, Trend, Valhalla-artig, roh).
 - `pipeline/` – Helfer für die Workflows (Regionsliste, Mapterhorn-Archive, Zusammenführen).
 - `uv run pytest` – Tests; `tests/synthetic.py` erzeugt Terrarium-PMTiles und ein PBF mit Brücke.
 

@@ -173,6 +173,13 @@
         <button type="button" class="metric-picker-btn" data-metric="gradient_endpoint_pct">Endpunkt</button>
         <button type="button" class="metric-picker-btn" data-metric="gradient_wh_pct" title="Neu: gleichmäßig abgetastet, in Metern geglättet, Brücken interpoliert">Robust</button>
       </div>
+      <label class="variant-picker" id="variant-picker" hidden>
+        <span>Variante zum Vergleich</span>
+        <select id="variant-select" aria-label="Glättungs-Variante">
+          <option value="">–</option>
+        </select>
+      </label>
+      <p class="metric-info" id="metric-info"></p>
 
       <div class="legend">
         <div class="legend-range" id="legend-range">

@@ -1,0 +1,129 @@
+"""
+Glättungs-Varianten (network_smoothing.py) an kleinen, exakt bekannten Netzen.
+"""
+
+import numpy as np
+import pytest
+
+from network_smoothing import (
+    NetworkGraph,
+    TrendGrid,
+    WayProfile,
+    parse_variant,
+    per_way_variant,
+    profile_metrics,
+)
+
+
+def straight(x0, y0, x1, y1, height, step=5.0, connectors=()):
+    """Gerader Way mit gleichmäßigen Abtastpunkten; height(x, y) liefert die Messwerte."""
+    length = float(np.hypot(x1 - x0, y1 - y0))
+    n = int(np.ceil(length / step)) + 1
+    s = np.linspace(0.0, length, n)
+    x = x0 + (x1 - x0) * s / length
+    y = y0 + (y1 - y0) * s / length
+    conns = []
+    for nid, frac in connectors:
+        sc = frac * length
+        conns.append((nid, sc, x0 + (x1 - x0) * frac, y0 + (y1 - y0) * frac))
+    return WayProfile(length=length, connectors=conns, s=s, x=x, y=y, r=height(x, y), w=np.ones(n))
+
+
+def plane(x, y):
+    return 30.0 + 0.04 * x - 0.02 * y
+
+
+def solve_and_metrics(graph, profiles, ell, trend):
+    z, info = graph.solve(ell, trend)
+    assert info["converged"]
+    return z, [profile_metrics(graph.way_seq[k][1], z[graph.way_seq[k][0]], p.length) for k, p in enumerate(profiles)]
+
+
+def cross_network(height):
+    """Kreuz aus vier Ways um Knoten 1, dazu eine Sackgasse nach Norden."""
+    ways = [
+        straight(0, 0, 200, 0, height, connectors=[(1, 1.0)]),
+        straight(200, 0, 400, 0, height, connectors=[(1, 0.0)]),
+        straight(200, 0, 200, 150, height, connectors=[(1, 0.0)]),
+        straight(200, -150, 200, 0, height, connectors=[(1, 1.0)]),
+    ]
+    g = NetworkGraph()
+    for w in ways:
+        g.add_way(w)
+    return g, ways
+
+
+def test_plane_is_exact_with_trend():
+    g, ways = cross_network(plane)
+    grid = TrendGrid.build((0, -150, 400, 150), 150.0, plane)
+    z, metrics = solve_and_metrics(g, ways, 15.0, grid.at(np.asarray(g.vx), np.asarray(g.vy)))
+    assert np.allclose(z, plane(np.asarray(g.vx), np.asarray(g.vy)), atol=1e-6)
+    assert metrics[0]["net"] == pytest.approx(0.04, abs=1e-6)
+    assert metrics[2]["net"] == pytest.approx(-0.02, abs=1e-6)
+
+
+def test_without_trend_only_ends_and_junctions_bend():
+    # Ohne Trend gilt die Ebene nur abseits von Sackgassen und Kreuzungen: dort
+    # klingt eine Abweichung mit exp(−Abstand/ℓ) ab.
+    way = straight(0, 0, 600, 0, plane)
+    g = NetworkGraph()
+    g.add_way(way)
+    z, _ = solve_and_metrics(g, [way], 15.0, None)
+    vx, vy = np.asarray(g.vx), np.asarray(g.vy)
+    mid = (vx > 200) & (vx < 400)
+    assert np.allclose(z[mid], plane(vx[mid], vy[mid]), atol=1e-3)
+    end = vx < 1
+    assert abs(z[end][0] - plane(0.0, 0.0)) > 0.1  # Sackgasse: abgeflacht
+
+
+def test_junction_has_one_height_and_noise_is_smoothed():
+    rng = np.random.default_rng(3)
+
+    def noisy(x, y):
+        return 40.0 + rng.normal(0.0, 0.3, np.shape(x))
+
+    g, ways = cross_network(noisy)
+    z, metrics = solve_and_metrics(g, ways, 15.0, None)
+    node = g.node_vertex[1]
+    assert np.isfinite(z[node])
+    raw = [abs(per_way_variant(parse_variant("roh"), w, None, None)["gradient"]) for w in ways]
+    smooth = [m["gradient"] for m in metrics]
+    assert max(smooth) < 0.5 * min(raw)
+
+
+def test_bridge_is_straight_between_its_ends():
+    def valley(x, y):
+        return 50.0 - 8.0 * np.exp(-((x - 300.0) / 30.0) ** 2)
+
+    left = straight(0, 0, 250, 0, valley, connectors=[(10, 1.0)])
+    right = straight(350, 0, 600, 0, valley, connectors=[(11, 0.0)])
+    bridge = WayProfile(length=100.0, connectors=[(10, 0.0, 250.0, 0.0), (11, 100.0, 350.0, 0.0)], structure=True,
+                        ends_xy=(250.0, 0.0, 350.0, 0.0))
+    g = NetworkGraph()
+    for w in (left, right, bridge):
+        g.add_way(w)
+    z, metrics = solve_and_metrics(g, [left, right, bridge], 15.0, None)
+    seq_v, seq_s = g.way_seq[2]
+    assert seq_s[0] == 0.0 and seq_s[-1] == pytest.approx(100.0)
+    # Gerade: Auf- und Abstieg nur die Differenz der Enden, keine Senke zum Tal
+    assert metrics[2]["gain"] + metrics[2]["loss"] < 0.5
+    assert abs(z[g.node_vertex[10]] - 50.0) < 0.6
+
+
+def test_component_without_data_gets_no_value():
+    lone = WayProfile(length=50.0, connectors=[], structure=True, ends_xy=(0.0, 0.0, 50.0, 0.0))
+    g = NetworkGraph()
+    g.add_way(lone)
+    z, info = g.solve(15.0, None)
+    assert np.isnan(z).all()
+
+
+def test_valhalla_zeroes_short_ways_and_names_parse():
+    w = straight(0, 0, 8, 0, plane)
+    m = per_way_variant(parse_variant("valhalla"), w, None, None)
+    assert m["gradient"] == 0.0
+    v = parse_variant("netz15_sigma300")
+    assert (v.art, v.ell, v.sigma) == ("netz", 15.0, 300.0)
+    assert parse_variant("netz30_ohne_trend").sigma is None
+    with pytest.raises(ValueError):
+        parse_variant("quatsch")
