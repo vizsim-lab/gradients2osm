@@ -10,8 +10,8 @@ Die Webkarte liegt in `viz/`: MapLibre GL JS mit PMTiles, ohne Build-Schritt. On
 
 ## Was die Karte zeigt
 
-- **Kenngröße:** Robust (`gradient_wh_pct`, Standard bei neuen Kacheln), Endpunkt, Mittel \|abs\|, Geglättet. Unter der Auswahl steht zu jeder Kenngröße eine kurze Methodik.
-- **Varianten:** Tragen die Kacheln Glättungs-Varianten (`--varianten`), erscheint „Variante zum Vergleich“. Die Viz liest sie aus den Feldern im PMTiles-Header; beim Überfahren listet das Panel die Werte aller Varianten.
+- **Karte färben nach:** Robust (`gradient_wh_pct`, Standard bei neuen Kacheln), Endpunkt, Mittel \|abs\|, Geglättet, dazu die Varianten der Kacheln. Unter der Auswahl steht zu jedem Verfahren eine kurze Methodik. Dieselbe Wahl trifft ein Klick in die Liste „Steigung je Verfahren“ beim gewählten Weg; dort trägt das Verfahren der Karte die Marke „Karte“.
+- **Varianten:** Tragen die Kacheln Glättungs-Varianten (`--varianten`), stehen sie unter „Karte färben nach“ in der Gruppe „Varianten zum Vergleich“. Die Viz liest sie aus den Feldern im PMTiles-Header; beim Überfahren listet das Panel die Werte aller Varianten.
 - **Ohne Wert** sind Ways grau statt 0 %. **Unsicher** (`grade_uncert_pct` ab 2 pp, `UNCERTAIN_MIN_PCT` in `viz/js/state/appState.js`) sind gestrichelt und blasser; in der Legende auch ausblendbar.
 - **Höhenprofil:** Überfahren zeigt das Profil, Klick pinnt den Weg, Strg+Klick hängt weitere an eine Route. Das Live-Profil nutzt Mapterhorn z14 wie die Pipeline, solange im Kartenmenü kein anderes Höhenmodell gewählt ist. Was die Pipeline ohne DGM gerechnet hat (unter Brücken, am Brückenanschluss, interpolierte Zufahrten; Spalte `dem_masked_iv`), ist grau schraffiert.
 - **Höhenmodell** (Kartenmenü, oder `?hoehenmodell=aws`): gilt für Geländerelief, 3D-Oberfläche und Live-Profil, nicht für die Steigungen in den Kacheln. Zur Wahl stehen
@@ -25,7 +25,7 @@ Die Webkarte liegt in `viz/`: MapLibre GL JS mit PMTiles, ohne Build-Schritt. On
   - *OSM-Prüfung:* Kreuzungen ohne Knoten, Höhensprünge, zu steile Bauwerke und kurze Wege, die für ihre Straßenklasse zu steil wären, mit Link auf openstreetmap.org.
   - Bereich *Kartenausschnitt* oder *ganze Region* (wenn neben den Kacheln eine `<name>.analyse.json` liegt). Ein Klick zoomt hin und pinnt den Weg; ‹ › gehen durch die Liste.
   - Im Ausschnitt folgt die Liste der Karte, bis ein Eintrag angeklickt wird; ↻ holt den aktuellen Ausschnitt. Unter Zoom 13 fehlen kleinere Straßen in den Kacheln.
-- **Handy:** Das Panel ist ein Bottom-Sheet; Legende, Filter und Variante klappen hinter einem Knopf auf, die Kartenauswahl sitzt oben links.
+- **Handy:** Das Panel ist ein Bottom-Sheet; unten bleibt „Karte färben nach“ stehen, Legende und Filter klappen hinter einem Knopf auf, die Kartenauswahl sitzt oben links.
 
 ## Datensätze und URL-Parameter
 

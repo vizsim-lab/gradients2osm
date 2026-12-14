@@ -206,7 +206,7 @@
         </p>
 
         <div class="store-block">
-          <p class="store-block-title">Gradient</p>
+          <p class="store-block-title">Steigung je Verfahren <span class="store-block-suffix">Klick färbt die Karte</span></p>
           <ul id="gradient-list" class="metric-list"></ul>
         </div>
 
@@ -256,28 +256,22 @@
 
     <!-- Map-Steuerung — pinned unten, wirkt auf die Karte global -->
     <div class="panel-map-controls">
-      <p class="panel-map-controls-title">Karte färben nach</p>
-      <div class="metric-picker" id="metric-picker" role="group" aria-label="Gradient-Metrik">
-        <button type="button" class="metric-picker-btn" data-metric="gradient_smooth_pct">Geglättet</button>
-        <button type="button" class="metric-picker-btn" data-metric="gradient_abs_avg_pct">Mittel |abs|</button>
-        <button type="button" class="metric-picker-btn" data-metric="gradient_endpoint_pct">Endpunkt</button>
-        <button type="button" class="metric-picker-btn" data-metric="gradient_wh_pct" title="Neu: gleichmäßig abgetastet, in Metern geglättet, Brücken interpoliert">Robust</button>
+      <!-- Eine Auswahl für die Einfärbung (Verfahren und Varianten); dieselbe
+           Wahl trifft ein Klick in die Liste „Steigung je Verfahren“ -->
+      <div class="metric-row">
+        <label class="panel-map-controls-title" for="metric-select">Karte färben nach</label>
+        <select id="metric-select" class="metric-select"></select>
       </div>
-      <!-- Auf dem Handy eingeklappt: nur die Kenngröße bleibt stehen -->
+      <!-- Auf dem Handy eingeklappt: nur die Auswahl bleibt stehen -->
       <button type="button" id="map-controls-more" class="map-controls-more" aria-expanded="false"
               aria-controls="map-controls-extra">
-        <span>Legende, Filter, Variante</span>
+        <span>Legende, Filter</span>
         <span id="map-controls-more-state" class="map-controls-more-state"></span>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9l6 6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
       </button>
       <div class="map-controls-extra" id="map-controls-extra">
-      <label class="variant-picker" id="variant-picker" hidden>
-        <span>Variante zum Vergleich</span>
-        <select id="variant-select" aria-label="Glättungs-Variante">
-          <option value="">–</option>
-        </select>
-      </label>
       <p class="metric-info" id="metric-info"></p>
+      <button type="button" class="metric-info-more" id="metric-info-more" hidden>mehr</button>
 
       <div class="legend">
         <div class="legend-range" id="legend-range">
@@ -317,7 +311,7 @@
             <button type="button" class="uncert-picker-btn" data-uncert="normal">normal</button>
           </div>
         </div>
-        <div class="legend-filter-readout">
+        <div class="legend-filter-readout" id="legend-filter-readout" hidden>
           <span id="legend-filter-text">alle Steigungen</span>
           <button id="legend-filter-reset" type="button" class="legend-filter-reset" hidden>Zurücksetzen</button>
         </div>
@@ -326,12 +320,12 @@
       <div class="panel-footer" aria-label="Projektlinks">
         <img src="https://img.shields.io/badge/Status-Experimental-red" alt="Status: Experimental" class="panel-footer-badge">
         <div class="panel-footer-links">
-          <a class="panel-footer-link" href="https://github.com/vizsim/gradients2osm" target="_blank" rel="noreferrer" aria-label="GitHub Repository">
+          <a class="panel-footer-link" href="https://github.com/vizsim-lab/gradients2osm" target="_blank" rel="noreferrer" aria-label="GitHub Repository">
             <svg viewBox="0 0 24 24" aria-hidden="true">
               <path d="M12 2C6.48 2 2 6.58 2 12.22c0 4.5 2.87 8.31 6.84 9.66.5.1.68-.22.68-.49 0-.24-.01-1.04-.02-1.88-2.78.62-3.37-1.21-3.37-1.21-.46-1.18-1.11-1.5-1.11-1.5-.91-.64.07-.62.07-.62 1 .08 1.53 1.06 1.53 1.06.9 1.57 2.35 1.12 2.92.86.09-.67.35-1.12.63-1.38-2.22-.26-4.56-1.14-4.56-5.08 0-1.12.39-2.03 1.03-2.75-.1-.26-.45-1.3.1-2.71 0 0 .84-.27 2.75 1.05A9.3 9.3 0 0 1 12 6.84c.85 0 1.71.12 2.51.35 1.91-1.32 2.75-1.05 2.75-1.05.55 1.41.2 2.45.1 2.71.64.72 1.03 1.63 1.03 2.75 0 3.95-2.34 4.82-4.57 5.07.36.32.68.95.68 1.92 0 1.39-.01 2.5-.01 2.84 0 .27.18.6.69.49A10.24 10.24 0 0 0 22 12.22C22 6.58 17.52 2 12 2Z" fill="currentColor"/>
             </svg>
           </a>
-          <a class="panel-footer-link panel-footer-link-issues" href="https://github.com/vizsim/gradients2osm/issues" target="_blank" rel="noreferrer" aria-label="Issues">
+          <a class="panel-footer-link panel-footer-link-issues" href="https://github.com/vizsim-lab/gradients2osm/issues" target="_blank" rel="noreferrer" aria-label="Issues">
             <svg viewBox="0 0 24 24" aria-hidden="true">
               <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/>
               <circle cx="12" cy="8" r="1.3" fill="currentColor"/>

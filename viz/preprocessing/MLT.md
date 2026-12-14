@@ -37,4 +37,4 @@ uv run manby serve viz/data/berlin_v03.mlt.pmtiles --open
 ```
 
 Die Notizen zum alten Java-Weg stehen in der Historie von
-[vizsim/gradients2osm](https://github.com/vizsim/gradients2osm/blob/main/viz/preprocessing/MLT.md).
+[vizsim-lab/gradients2osm](https://github.com/vizsim-lab/gradients2osm/blob/main/viz/preprocessing/MLT.md).
