@@ -1,5 +1,5 @@
 // Sample a polyline (array of [lng, lat] vertices) into evenly-spaced points
-// with cumulative distance, so we can feed it to mapterhornClient and get
+// with cumulative distance, so we can feed it to demClient and get
 // an elevation profile compatible with heightgraph.js.
 
 const DEFAULT_SPACING_METERS = 10;

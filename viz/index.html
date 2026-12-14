@@ -155,11 +155,11 @@
 
       <div id="segment-meta" class="segment-meta" hidden></div>
 
-      <!-- Live-Sektion: alles aus Mapterhorn live abgesampelt -->
+      <!-- Live-Sektion: live aus dem Höhenmodell im Kartenmenü abgesampelt -->
       <section class="section-block section-block-live" id="live-section" hidden>
         <header class="section-header section-header-live">
           <span class="section-badge section-badge-live">Referenz</span>
-          <h2 class="section-title">aus Mapterhorn DEM (live)</h2>
+          <h2 class="section-title" id="live-title">aus Mapterhorn DEM (live)</h2>
         </header>
 
         <div id="profile-empty" class="profile-empty" hidden></div>
@@ -188,6 +188,7 @@
           <span class="profile-mask-swatch"></span>Schraffiert: ohne DGM gerechnet (unter einer Brücke, am Brückenanschluss oder interpoliert).
         </p>
         <p id="live-length-warning" class="live-length-warning" hidden></p>
+        <p id="live-source" class="live-source"></p>
       </section>
 
       <!-- Store-Sektion: alles vorberechnet, aus dem PMTiles -->
@@ -390,6 +391,12 @@
           <span class="basemap-preview basemap-preview-satellite"></span>
           <span class="basemap-label">Esri Imagery</span>
         </button>
+      </div>
+
+      <div class="dataset-row dem-row" id="dem-row">
+        <label for="dem-select">Höhenmodell <span class="dem-row-hint">für Relief und Live-Profil</span></label>
+        <select id="dem-select"></select>
+        <p class="dataset-note" id="dem-note"></p>
       </div>
 
       <div class="terrain-row">

@@ -34,7 +34,7 @@ function pickBoxAt(point) {
   ];
 }
 
-export function setupSegmentHover({ map, appState, mapterhornClient }) {
+export function setupSegmentHover({ map, appState, demClient }) {
   const canvas = map.getCanvas();
   let pendingTimer = null;
   let lastHoverFeatureKey = null;
@@ -57,7 +57,7 @@ export function setupSegmentHover({ map, appState, mapterhornClient }) {
   let pendingPoint = null;
 
   // Cancellation handle for the currently-awaiting profile request. When the
-  // user hovers past one way faster than Mapterhorn responds, we abort the
+  // user hovers past one way faster than the DEM tiles arrive, we abort the
   // previous request so its computeStats + state dispatch don't run on stale
   // data. The underlying tile fetches keep running and populate the LRU cache,
   // so the next hover that needs the same tiles still benefits.
@@ -68,7 +68,7 @@ export function setupSegmentHover({ map, appState, mapterhornClient }) {
     activeProfileController = new AbortController();
     return requestProfileForCurrentState({
       appState,
-      mapterhornClient,
+      demClient,
       signal: activeProfileController.signal,
       ...args,
     });
@@ -112,7 +112,7 @@ export function setupSegmentHover({ map, appState, mapterhornClient }) {
     appState.applyHover(hovered);
 
     // While pinned, hover only nudges the secondary highlight; don't burn a
-    // Mapterhorn request on it.
+    // DEM request on it.
     if (appState.getState().pinned) return;
 
     if (pendingTimer !== null) clearTimeout(pendingTimer);
@@ -334,7 +334,18 @@ export function setupSegmentHover({ map, appState, mapterhornClient }) {
     startProfileRequest();
   }
 
-  return { pinWay };
+  // Sample the current route or hovered way again, e.g. after the elevation
+  // model changed in the map menu.
+  function refreshProfile() {
+    const state = appState.getState();
+    if (state.pinned && state.pinnedSegments.length > 0) {
+      startProfileRequest();
+    } else if (state.activeFeature) {
+      startProfileRequest({ hovered: state.activeFeature });
+    }
+  }
+
+  return { pinWay, refreshProfile };
 }
 
 function waitForIdle(map, timeoutMs = 5000) {
@@ -401,21 +412,26 @@ function sampleLikePipeline(coordinates) {
 // Profile request — route-aware
 // ─────────────────────────────────────────────────────────────────────────
 
-async function requestProfileForCurrentState({ appState, mapterhornClient, hovered, signal }) {
+// Which elevation model a profile was sampled from (title and attribution)
+function demInfo(source) {
+  return source ? { id: source.id, label: source.label, attribution: source.attribution } : null;
+}
+
+async function requestProfileForCurrentState({ appState, demClient, hovered, signal }) {
   const state = appState.getState();
 
   if (state.pinned && state.pinnedSegments.length > 0) {
-    return requestRouteProfile({ appState, mapterhornClient, segments: state.pinnedSegments, signal });
+    return requestRouteProfile({ appState, demClient, segments: state.pinnedSegments, signal });
   }
   if (hovered) {
-    return requestSingleProfile({ appState, mapterhornClient, feature: hovered, signal });
+    return requestSingleProfile({ appState, demClient, feature: hovered, signal });
   }
 }
 
 // Sample the entire ordered route as one polyline. The heightgraph then
 // shows a single continuous profile across all clicked segments, with
 // segment boundaries marked on the X-axis.
-async function requestRouteProfile({ appState, mapterhornClient, segments, signal }) {
+async function requestRouteProfile({ appState, demClient, segments, signal }) {
   const route = buildRouteFromSegments(segments);
   if (route.coordinates.length < 2) {
     appState.setProfileError(routeKey(segments), 'Keine Liniengeometrie zum Auswerten.');
@@ -432,13 +448,14 @@ async function requestRouteProfile({ appState, mapterhornClient, segments, signa
   appState.setProfileLoading(id);
 
   try {
-    const result = await mapterhornClient.sampleProfile(samples, { signal });
+    const result = await demClient.sampleProfile(samples, { signal });
     if (signal?.aborted) return;
     const stats = computeStats(samples, result.elevations, totalDistanceMeters);
     appState.setProfileData(id, {
       samples,
       elevations: result.elevations,
       stats,
+      dem: demInfo(result.source),
       // Segment-aware metadata for the heightgraph + chips:
       route: {
         joins: route.joins,
@@ -454,7 +471,7 @@ async function requestRouteProfile({ appState, mapterhornClient, segments, signa
 }
 
 // Original single-segment path (used for hover preview when nothing is pinned).
-async function requestSingleProfile({ appState, mapterhornClient, feature, signal }) {
+async function requestSingleProfile({ appState, demClient, feature, signal }) {
   const coordinates = feature.coordinates && feature.coordinates.length > 0
     ? feature.coordinates
     : [];
@@ -468,13 +485,14 @@ async function requestSingleProfile({ appState, mapterhornClient, feature, signa
   appState.setProfileLoading(feature.osmId);
 
   try {
-    const result = await mapterhornClient.sampleProfile(samples, { signal });
+    const result = await demClient.sampleProfile(samples, { signal });
     if (signal?.aborted) return;
     const stats = computeStats(samples, result.elevations, totalDistanceMeters);
     appState.setProfileData(feature.osmId, {
       samples,
       elevations: result.elevations,
       stats,
+      dem: demInfo(result.source),
       properties: feature.properties,
       masked: maskedBands([feature], null, totalDistanceMeters),
     });

@@ -13,7 +13,12 @@ Die Webkarte liegt in `viz/`: MapLibre GL JS mit PMTiles, ohne Build-Schritt. On
 - **Kenngröße:** Robust (`gradient_wh_pct`, Standard bei neuen Kacheln), Endpunkt, Mittel \|abs\|, Geglättet. Unter der Auswahl steht zu jeder Kenngröße eine kurze Methodik.
 - **Varianten:** Tragen die Kacheln Glättungs-Varianten (`--varianten`), erscheint „Variante zum Vergleich“. Die Viz liest sie aus den Feldern im PMTiles-Header; beim Überfahren listet das Panel die Werte aller Varianten.
 - **Ohne Wert** sind Ways grau statt 0 %. **Unsicher** (`grade_uncert_pct` ab 2 pp, `UNCERTAIN_MIN_PCT` in `viz/js/state/appState.js`) sind gestrichelt und blasser; in der Legende auch ausblendbar.
-- **Höhenprofil:** Überfahren zeigt das Profil, Klick pinnt den Weg, Strg+Klick hängt weitere an eine Route. Das Live-Profil nutzt Mapterhorn z14 wie die Pipeline. Was die Pipeline ohne DGM gerechnet hat (unter Brücken, am Brückenanschluss, interpolierte Zufahrten; Spalte `dem_masked_iv`), ist grau schraffiert.
+- **Höhenprofil:** Überfahren zeigt das Profil, Klick pinnt den Weg, Strg+Klick hängt weitere an eine Route. Das Live-Profil nutzt Mapterhorn z14 wie die Pipeline, solange im Kartenmenü kein anderes Höhenmodell gewählt ist. Was die Pipeline ohne DGM gerechnet hat (unter Brücken, am Brückenanschluss, interpolierte Zufahrten; Spalte `dem_masked_iv`), ist grau schraffiert.
+- **Höhenmodell** (Kartenmenü, oder `?hoehenmodell=aws`): gilt für Geländerelief, 3D-Oberfläche und Live-Profil, nicht für die Steigungen in den Kacheln. Zur Wahl stehen
+  - *Mapterhorn* (Voreinstellung): in Deutschland die Laserscan-Geländemodelle der Länder, sonst Copernicus GLO-30. Live-Profil auf z14 wie die Pipeline.
+  - *AWS Terrain Tiles* (`aws`, Terrarium, ohne Schlüssel): in Deutschland ab Zoom 10 SRTM von 2000, rund 30 m, ein Oberflächenmodell aus Radar-Satellitendaten. Live-Profil auf z13.
+  - *MapTiler Terrain* (`maptiler`, Terrain-RGB): nur, wenn `data/config.json` einen Schlüssel trägt (Repository-Variable `MAPTILER_KEY`, siehe [workflows.md](workflows.md#karte-veröffentlichen)). Rund 30 m, in einigen europäischen Ländern 5 m. Der kostenlose Tarif ist auf nicht-kommerzielle Nutzung und ein Anfragekontingent begrenzt; Live-Profil auf z12.
+  - Neue Modelle kommen nach `viz/js/elevation/demSources.js` (Kachel-URL, Kodierung, Kachelgröße, Zoom fürs Profil, Quellenangabe).
 - **Analyse** (Akkordeon oben im Panel) zum Aufspüren systematischer Fehler:
   - *Steilste kurze:* die 15 steilsten kurzen Wege in der gewählten Kenngröße, mit Fehlerbildern als Filter (unter Bahnbrücke, unter anderer Brücke, an Brücke/Tunnel, unsicher, verankert …).
   - *Größte Abweichung:* wo zwei Kenngrößen oder Varianten am weitesten auseinanderliegen.

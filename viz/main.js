@@ -18,11 +18,19 @@ import {
   setMapBasemap,
   setMapRelief,
   setMapBuildings,
+  setMapDem,
   setMapUncertaintyMode,
 } from './js/map/initMap.js';
 import { setupSegmentHover } from './js/map/segmentHover.js';
 import { setupProfileView } from './js/profile/profileView.js';
-import { createMapterhornClient } from './js/elevation/mapterhornClient.js';
+import { createDemClient } from './js/elevation/demClient.js';
+import {
+  DEFAULT_DEM_ID,
+  getDemSource,
+  listDemSources,
+  loadDemConfig,
+  resolveDemId,
+} from './js/elevation/demSources.js';
 import { setupAnalysisPanel } from './js/analysis/analysisPanel.js';
 
 // ── Resolve DOM references up-front so the subscribe-time render doesn't
@@ -48,8 +56,12 @@ document.getElementById('legend-uncert-threshold').textContent = String(UNCERTAI
 
 const range = GRADIENT_FILTER_MAX - GRADIENT_FILTER_MIN;
 
-const appState = createAppState({ gradientMetric: PREFERRED_GRADIENT_METRIC });
-const mapterhornClient = createMapterhornClient();
+// Höhenmodell für Relief und Live-Profil: ?hoehenmodell=aws, sonst Mapterhorn.
+// MapTiler steht nur zur Wahl, wenn data/config.json einen Schlüssel trägt.
+const demConfig = await loadDemConfig();
+const initialDemId = resolveDemId(new URLSearchParams(window.location.search).get('hoehenmodell'), demConfig);
+const appState = createAppState({ gradientMetric: PREFERRED_GRADIENT_METRIC, demSource: initialDemId });
+const demClient = createDemClient(getDemSource(initialDemId, demConfig));
 
 const mapApi = await initMap('map');
 
@@ -128,7 +140,7 @@ function syncMetricInfo(metricId) {
 }
 
 setupProfileView(appState);
-const segmentApi = setupSegmentHover({ map: mapApi.map, appState, mapterhornClient });
+const segmentApi = setupSegmentHover({ map: mapApi.map, appState, demClient });
 
 // Handy: Legende, Filter und Variante unter einem Knopf; der Knopf zeigt, ob ein Filter greift
 const mapControls = document.querySelector('.panel-map-controls');
@@ -232,12 +244,54 @@ buildingsToggle.addEventListener('change', (event) => {
   appState.setBuildingsEnabled(event.target.checked);
 });
 
+// ── Höhenmodell (Relief, 3D-Gelände, Live-Profil) ──────────────────────
+const demSelect = document.getElementById('dem-select');
+const demNote = document.getElementById('dem-note');
+const liveTitle = document.getElementById('live-title');
+const liveSource = document.getElementById('live-source');
+for (const source of listDemSources(demConfig)) {
+  const option = document.createElement('option');
+  option.value = source.id;
+  option.textContent = source.label;
+  demSelect.appendChild(option);
+}
+demSelect.addEventListener('change', () => appState.setDemSource(demSelect.value));
+
+function syncDemPicker(demId) {
+  const source = getDemSource(demId, demConfig);
+  demSelect.value = source.id;
+  demNote.textContent = source.note;
+  // Link teilen mit Höhenmodell; die Voreinstellung braucht keinen Parameter
+  const url = new URL(window.location.href);
+  if (source.id === DEFAULT_DEM_ID) url.searchParams.delete('hoehenmodell');
+  else url.searchParams.set('hoehenmodell', source.id);
+  if (url.href !== window.location.href) window.history.replaceState(null, '', url);
+}
+
+// Titel und Quellenangabe des Live-Profils: das Modell, aus dem das gezeigte
+// Profil stammt; solange keins da ist, das gewählte
+let shownLiveDemId = null;
+function syncLiveSource(state) {
+  // Läuft bei jedem State-Update (auch 60/s beim Überfahren des Profils)
+  if ((state.profileData?.dem?.id ?? state.demSource) === shownLiveDemId) return;
+  const dem = state.profileData?.dem ?? getDemSource(state.demSource, demConfig);
+  if (!dem) return;
+  shownLiveDemId = dem.id;
+  const isDefault = dem.id === DEFAULT_DEM_ID;
+  liveTitle.textContent = isDefault ? 'aus Mapterhorn DEM (live)' : `aus ${dem.label} (live)`;
+  // Mapterhorn nennt die Karte schon; andere Modelle hier mit Quellenangabe
+  liveSource.innerHTML = isDefault ? '' : (dem.attribution ?? '');
+}
+
 // ── State → map sync ────────────────────────────────────────────────────
 const initial = appState.getState();
 setMapGradientMetric(mapApi.map, initial.gradientMetric);
 syncMetricInfo(initial.gradientMetric);
 applyMapFilter(initial);
 setMapBasemap(mapApi.map, initial.basemap);
+setMapDem(mapApi.map, getDemSource(initial.demSource, demConfig));
+syncDemPicker(initial.demSource);
+syncLiveSource(initial);
 setMapRelief(mapApi.map, initial.reliefEnabled);
 setMapBuildings(mapApi.map, initial.buildingsEnabled);
 setMapUncertaintyMode(mapApi.map, initial.uncertaintyMode);
@@ -253,6 +307,7 @@ let lastBasemap = initial.basemap;
 let lastRelief = initial.reliefEnabled;
 let lastBuildings = initial.buildingsEnabled;
 let lastUncertaintyMode = initial.uncertaintyMode;
+let lastDem = initial.demSource;
 
 appState.subscribe((state) => {
   const metricChanged = state.gradientMetric !== lastMetric;
@@ -286,6 +341,15 @@ appState.subscribe((state) => {
     setMapBuildings(mapApi.map, lastBuildings);
     if (buildingsToggle.checked !== lastBuildings) buildingsToggle.checked = lastBuildings;
   }
+  if (state.demSource !== lastDem) {
+    lastDem = state.demSource;
+    const source = getDemSource(lastDem, demConfig);
+    setMapDem(mapApi.map, source);
+    demClient.setSource(source);
+    syncDemPicker(lastDem);
+    segmentApi.refreshProfile();
+  }
+  syncLiveSource(state);
 
   if (state.uncertaintyMode !== lastUncertaintyMode) {
     lastUncertaintyMode = state.uncertaintyMode;
