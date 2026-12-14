@@ -293,7 +293,7 @@ class _HttpSource:
                           allowed_methods=frozenset({"GET"}))
             s.mount("https://", HTTPAdapter(max_retries=retry, pool_maxsize=16))
             s.mount("http://", HTTPAdapter(max_retries=retry, pool_maxsize=16))
-            s.headers["User-Agent"] = "gradients2osm (+https://github.com/vizsim/gradients2osm)"
+            s.headers["User-Agent"] = "gradients2osm (+https://github.com/vizsim-lab/gradients2osm)"
             _HttpSource._session = s
         self.session = _HttpSource._session
 

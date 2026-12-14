@@ -138,7 +138,6 @@ function cacheDom() {
     gradientList: document.getElementById('gradient-list'),
     slopeBarFwd: document.getElementById('slope-bar-fwd'),
     slopeBarBwd: document.getElementById('slope-bar-bwd'),
-    metricPickerButtons: Array.from(document.querySelectorAll('.metric-picker-btn')),
     routeChips: document.getElementById('route-chips'),
     routeChipsList: document.getElementById('route-chips-list'),
     routeChipsTitle: document.getElementById('route-chips-title'),
@@ -264,19 +263,15 @@ function renderUi(dom, rendered, state) {
     rendered.gradientListKey = activeOsmId;
   }
 
-  // is-active highlight in the list + .selected on the picker buttons —
-  // both reflect the same `state.gradientMetric`. We always sync them
-  // unconditionally (no `rendered.pickerMetric` gating): three class
-  // toggles each is essentially free, and a single source of truth means
-  // the picker and the list cannot drift out of sync.
+  // is-active highlight in the list: the metric the map is coloured by,
+  // same `state.gradientMetric` as the select „Karte färben nach“ (main.js).
+  // Synced unconditionally – a few class toggles are free, and one source of
+  // truth keeps list and select from drifting apart.
   if (props && dom.gradientList) {
     const listItems = dom.gradientList.querySelectorAll('.metric-list-item[data-metric]');
     for (const item of listItems) {
       item.classList.toggle('is-active', item.dataset.metric === state.gradientMetric);
     }
-  }
-  for (const btn of dom.metricPickerButtons) {
-    btn.classList.toggle('selected', btn.dataset.metric === state.gradientMetric);
   }
 
   renderRouteChips(dom, rendered, state);

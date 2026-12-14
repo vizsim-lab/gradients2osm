@@ -2,7 +2,7 @@
 
 [← README](../README.md) · Hauptverfahren im Detail: [methodik.md](methodik.md)
 
-Welche Glättung echte Steigungen am besten trifft, prüft `--varianten`: Es rechnet weitere Verfahren im selben Lauf mit, auf denselben Rohdaten (alle 5 m abgetastet, gleiche Masken an Brücken und unter Brücken). Je Verfahren kommen `<name>_gradient_pct`, `_net_pct`, `_max_pct`, `_gain_m` und `_loss_m` dazu; die Hauptspalten bleiben unverändert. In der Karte erscheinen die Varianten unter „Variante zum Vergleich“.
+Welche Glättung echte Steigungen am besten trifft, prüft `--varianten`: Es rechnet weitere Verfahren im selben Lauf mit, auf denselben Rohdaten (alle 5 m abgetastet, gleiche Masken an Brücken und unter Brücken). Je Verfahren kommen `<name>_gradient_pct`, `_net_pct`, `_max_pct`, `_gain_m` und `_loss_m` dazu; die Hauptspalten bleiben unverändert. In der Karte stehen die Varianten unter „Karte färben nach“ in der Gruppe „Varianten zum Vergleich“.
 
 ## Verfahren
 

@@ -975,6 +975,20 @@ button {
   box-shadow: 0 0 0 1px var(--store) inset;
 }
 
+/* Was die Karte gerade zeigt */
+.metric-list-item.is-active .metric-list-label::after {
+  content: 'Karte';
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 0.64rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: #ffffff;
+  background: var(--store);
+  vertical-align: 1px;
+}
+
 .metric-list-item.is-active:hover {
   /* Don't shift the already-highlighted row on hover — keeps the
      "this is the picked one" anchor visually steady. */
@@ -1099,74 +1113,59 @@ button {
   font-weight: 600;
 }
 
-.metric-picker {
-  display: flex;
-  border: 1px solid var(--border-primary);
-  border-radius: 10px;
-  background: var(--bg-primary);
-  overflow: hidden;
-}
-
-.metric-picker-btn {
-  flex: 1 1 0;
-  border: none;
-  border-right: 1px solid var(--border-primary);
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: 0.82rem;
-  padding: 8px 6px;
-  min-height: 36px;
-}
-
-.metric-picker-btn:last-child { border-right: none; }
-
-.metric-picker-btn:hover {
-  background: var(--bg-tertiary);
-  color: var(--text-primary);
-}
-
-.metric-picker-btn.selected {
-  background: var(--accent);
-  color: #ffffff;
-  font-weight: 600;
-}
-
-.variant-picker {
+/* Karte färben nach: Titel und Auswahl in einer Zeile */
+.metric-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  margin-top: 6px;
-  font-size: 0.76rem;
-  color: var(--text-secondary);
+  gap: 10px;
 }
-
-/* display: flex oben überstimmt sonst [hidden]: Ohne Varianten in den Kacheln
-   stand die Auswahl leer da */
-.variant-picker[hidden] { display: none; }
-
-.variant-picker select {
+.metric-row .panel-map-controls-title { white-space: nowrap; }
+.metric-select {
   flex: 1 1 auto;
-  max-width: 62%;
+  min-width: 0;
+  max-width: 220px;
   font: inherit;
+  font-size: 0.86rem;
+  font-weight: 600;
   color: var(--text-primary);
   background: var(--bg-primary);
-  border: 1px solid var(--border-primary);
+  border: 1px solid var(--accent);
   border-radius: 8px;
-  padding: 4px 6px;
+  padding: 6px 8px;
+  min-height: 34px;
 }
 
-.variant-picker select.is-active {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 1px var(--accent);
-}
-
+/* Methodik zur Auswahl: drei Zeilen, der Rest hinter „mehr“ */
 .metric-info {
-  margin: 6px 0 8px;
+  margin: 2px 0 4px;
   font-size: 0.72rem;
   line-height: 1.35;
   color: var(--text-secondary);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
 }
+.metric-info.is-expanded {
+  display: block;
+  -webkit-line-clamp: unset;
+  line-clamp: unset;
+  overflow: visible;
+}
+.metric-info-more {
+  align-self: flex-start;
+  background: none;
+  border: none;
+  padding: 0;
+  margin: 0 0 6px;
+  min-height: 0;
+  font-size: 0.72rem;
+  color: var(--accent-strong);
+  cursor: pointer;
+}
+.metric-info-more[hidden] { display: none; }
 
 .metric-list-group {
   margin-top: 6px;
@@ -1362,6 +1361,7 @@ button {
   font-weight: 600;
 }
 
+.legend-filter-readout[hidden] { display: none; }
 .legend-filter-readout {
   display: flex;
   align-items: center;
@@ -1749,8 +1749,7 @@ button {
 
   /* Unten bleibt nur die Wahl der Kenngröße stehen, der Rest klappt auf */
   .panel-map-controls { padding: 6px 12px 8px; gap: 4px; }
-  .panel-map-controls-title { display: none; }
-  .metric-picker-btn { font-size: 0.78rem; padding: 6px 4px; min-height: 34px; }
+  .metric-select { max-width: none; }
   .map-controls-more { display: flex; }
   .map-controls-extra { display: none; }
   .panel-map-controls.is-open .map-controls-extra {

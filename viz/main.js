@@ -42,6 +42,7 @@ const maxThumb = document.getElementById('legend-thumb-max');
 const dimLeft = document.getElementById('legend-dim-left');
 const dimRight = document.getElementById('legend-dim-right');
 const filterText = document.getElementById('legend-filter-text');
+const filterReadout = document.getElementById('legend-filter-readout');
 const filterReset = document.getElementById('legend-filter-reset');
 const routingPanel = document.getElementById('routing-panel');
 const routingPanelToggle = document.getElementById('routing-panel-toggle');
@@ -113,42 +114,57 @@ function setupDatasetPicker() {
   });
 }
 
-// ── Glättungs-Varianten (falls die Kacheln welche tragen) ──────────────
-const variantPicker = document.getElementById('variant-picker');
-const variantSelect = document.getElementById('variant-select');
+// ── Karte färben nach: alle Verfahren, Glättungs-Varianten als Gruppe ──
+const metricSelect = document.getElementById('metric-select');
 const metricInfo = document.getElementById('metric-info');
-const variantMetrics = registerVariantMetrics(mapApi.variants ?? []);
-if (variantMetrics.length) {
-  for (const m of variantMetrics) {
-    const option = document.createElement('option');
-    option.value = m.id;
-    option.textContent = m.label;
-    variantSelect.appendChild(option);
+registerVariantMetrics(mapApi.variants ?? []);
+let variantGroup = null;
+for (const m of GRADIENT_METRICS) {
+  if (m.variant && !variantGroup) {
+    variantGroup = document.createElement('optgroup');
+    variantGroup.label = 'Varianten zum Vergleich';
+    metricSelect.appendChild(variantGroup);
   }
-  variantPicker.hidden = false;
-  variantSelect.addEventListener('change', () => {
-    if (variantSelect.value) appState.setGradientMetric(variantSelect.value);
-  });
+  const option = document.createElement('option');
+  option.value = m.id;
+  option.textContent = m.label;
+  (m.variant ? variantGroup : metricSelect).appendChild(option);
 }
+metricSelect.addEventListener('change', () => appState.setGradientMetric(metricSelect.value));
 
 function syncMetricInfo(metricId) {
   const metric = GRADIENT_METRICS.find((m) => m.id === metricId);
   metricInfo.textContent = metric?.info ?? '';
-  const isVariant = Boolean(metric?.variant);
-  variantSelect.value = isVariant ? metricId : '';
-  variantSelect.classList.toggle('is-active', isVariant);
+  if (metricSelect.value !== metricId) metricSelect.value = metricId;
+  clampMetricInfo();
 }
+
+// Methodik auf drei Zeilen kürzen; „mehr“ nur, wenn wirklich etwas fehlt.
+// Gemessen wird nach dem Layout – auf dem Handy erst, wenn die Legende offen ist.
+const metricInfoMore = document.getElementById('metric-info-more');
+function clampMetricInfo() {
+  metricInfo.classList.remove('is-expanded');
+  metricInfoMore.textContent = 'mehr';
+  requestAnimationFrame(() => {
+    metricInfoMore.hidden = metricInfo.scrollHeight <= metricInfo.clientHeight + 1;
+  });
+}
+metricInfoMore.addEventListener('click', () => {
+  const expanded = metricInfo.classList.toggle('is-expanded');
+  metricInfoMore.textContent = expanded ? 'weniger' : 'mehr';
+});
 
 setupProfileView(appState);
 const segmentApi = setupSegmentHover({ map: mapApi.map, appState, demClient });
 
-// Handy: Legende, Filter und Variante unter einem Knopf; der Knopf zeigt, ob ein Filter greift
+// Handy: Legende und Filter unter einem Knopf; der Knopf zeigt, ob ein Filter greift
 const mapControls = document.querySelector('.panel-map-controls');
 const moreButton = document.getElementById('map-controls-more');
 const moreState = document.getElementById('map-controls-more-state');
 moreButton?.addEventListener('click', () => {
   const open = mapControls.classList.toggle('is-open');
   moreButton.setAttribute('aria-expanded', String(open));
+  if (open) clampMetricInfo();
 });
 if (filterText && moreState) {
   const syncMoreState = () => {
@@ -165,13 +181,6 @@ setupAnalysisPanel({
   regionUrls: mapApi.regionUrls,
   colorStops: GRADIENT_COLOR_STOPS,
   pinWay: segmentApi.pinWay,
-});
-
-// ── Metric picker ───────────────────────────────────────────────────────
-document.querySelectorAll('.metric-picker-btn').forEach((btn) => {
-  btn.addEventListener('click', () => {
-    appState.setGradientMetric(btn.dataset.metric);
-  });
 });
 
 // ── Unsichere Steigungen: gestrichelt / ausblenden / normal ─────────────
@@ -403,6 +412,8 @@ function syncSliderUi(state) {
     filterText.textContent = `nur ${lo} – ${hi}`;
   }
   filterReset.hidden = isDefault;
+  // Nur zu sehen, wenn ein Filter greift
+  filterReadout.hidden = isDefault;
 }
 
 function formatPercent(value) {
