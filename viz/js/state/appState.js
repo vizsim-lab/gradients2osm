@@ -16,6 +16,7 @@
 //     working without knowing about the multi-pin model.
 
 import { describeVariant, sortVariants } from './variants.js';
+import { DEFAULT_DEM_ID } from '../elevation/demSources.js';
 
 const DEFAULT_GRADIENT_METRIC = 'gradient_smooth_pct';
 
@@ -78,7 +79,7 @@ export const UNCERTAIN_MIN_PCT = 2;
 export const UNCERTAINTY_MODES = ['dashed', 'hidden', 'normal'];
 const DEFAULT_UNCERTAINTY_MODE = 'dashed';
 
-export function createAppState({ gradientMetric } = {}) {
+export function createAppState({ gradientMetric, demSource } = {}) {
   let state = {
     pinnedSegments: [],
     // Monotonic counter bumped automatically whenever pinnedSegments changes.
@@ -108,6 +109,8 @@ export function createAppState({ gradientMetric } = {}) {
     reliefEnabled: false,
     buildingsEnabled: false,
     uncertaintyMode: DEFAULT_UNCERTAINTY_MODE,
+    // Elevation model for relief, 3D terrain and the live profile (demSources.js)
+    demSource: demSource || DEFAULT_DEM_ID,
   };
 
   const subscribers = new Set();
@@ -165,7 +168,7 @@ export function createAppState({ gradientMetric } = {}) {
     applyHover(feature) {
       if (state.pinned) {
         // While pinned, hover only feeds the secondary highlight on the map.
-        // It does NOT change the panel, nor trigger Mapterhorn fetches.
+        // It does NOT change the panel, nor trigger DEM tile fetches.
         const osmId = feature?.osmId ?? null;
         const isAlreadyPinned = state.pinnedSegments.some((s) => s.osmId === osmId);
         const indicator = osmId === null || isAlreadyPinned ? null : osmId;
@@ -323,7 +326,7 @@ export function createAppState({ gradientMetric } = {}) {
       });
     },
 
-    // ── Profile (Mapterhorn) state ────────────────────────────────────────
+    // ── Profile (live DEM) state ──────────────────────────────────────────
     setProfileLoading(segmentId) {
       update({
         profileSegmentId: segmentId,
@@ -376,6 +379,11 @@ export function createAppState({ gradientMetric } = {}) {
       const next = Boolean(enabled);
       if (state.reliefEnabled === next) return;
       update({ reliefEnabled: next });
+    },
+
+    setDemSource(id) {
+      if (!id || state.demSource === id) return;
+      update({ demSource: String(id) });
     },
 
     setUncertaintyMode(mode) {

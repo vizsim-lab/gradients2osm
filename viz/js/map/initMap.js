@@ -4,6 +4,7 @@
 
 import { UNCERTAIN_MIN_PCT } from '../state/appState.js';
 import { variantFromColumn } from '../state/variants.js';
+import { DEFAULT_DEM_ID, getDemSource } from '../elevation/demSources.js';
 
 const POSITRON_STYLE_URL = 'https://tiles.openfreemap.org/styles/positron';
 
@@ -203,7 +204,6 @@ const TERRAIN_DEM_SOURCE_ID = 'terrain-dem';
 const HILLSHADE_LAYER_ID = 'hillshade-layer';
 const BUILDINGS_SOURCE_ID = 'ofm-buildings-source';
 const BUILDINGS_LAYER_ID = 'ofm-3d-buildings';
-const TERRAIN_DEM_TILEJSON_URL = 'https://tiles.mapterhorn.com/tilejson.json';
 const BUILDINGS_VECTOR_URL = 'https://tiles.openfreemap.org/planet';
 
 // Blue atmospheric sky for the 3D terrain view — same palette as the
@@ -413,23 +413,33 @@ function addBasemapAndTerrainLayers(map) {
     firstSymbol,
   );
 
-  // Mapterhorn DEM source + hillshade layer are NOT added here anymore —
+  // DEM source + hillshade layer are NOT added here anymore —
   // the source's tilejson fetches eagerly the moment we register it, even
   // with no consumer. `ensureTerrainArtifacts` adds them on first relief
   // toggle.
 }
 
+// Elevation model behind relief and 3D terrain (Kartenmenü „Höhenmodell“,
+// see demSources.js). setMapDem swaps it; until then Mapterhorn.
+let currentDemSource = getDemSource(DEFAULT_DEM_ID);
+let terrainSourceDemId = null;
+
 // Lazy adders for DEM + buildings. Kept out of init so an unused toggle
 // doesn't cost a tilejson roundtrip on every page load.
 function ensureTerrainArtifacts(map) {
   if (map.getSource(TERRAIN_DEM_SOURCE_ID)) return;
+  const dem = currentDemSource;
   map.addSource(TERRAIN_DEM_SOURCE_ID, {
     type: 'raster-dem',
-    url: TERRAIN_DEM_TILEJSON_URL,
-    tileSize: 512,
-    encoding: 'terrarium',
-    attribution: '© Mapterhorn',
+    // A TileJSON carries the source's real zoom range; otherwise the template
+    ...(dem.tileJsonUrl
+      ? { url: dem.tileJsonUrl }
+      : { tiles: [dem.tileUrl], maxzoom: dem.maxzoom }),
+    tileSize: dem.tileSize,
+    encoding: dem.encoding,
+    attribution: dem.attribution,
   });
+  terrainSourceDemId = dem.id;
   map.addLayer(
     {
       id: HILLSHADE_LAYER_ID,
@@ -796,9 +806,30 @@ export function setMapBasemap(map, basemap) {
   });
 }
 
+// Swap the elevation model under relief and 3D terrain. Before the relief
+// was ever switched on this only remembers the choice; afterwards source and
+// hillshade layer are rebuilt (a layer cannot change its source, and a
+// source in use by the terrain cannot be removed).
+export function setMapDem(map, demSource) {
+  if (!demSource) return;
+  currentDemSource = demSource;
+  if (!map || !map.getSource(TERRAIN_DEM_SOURCE_ID) || terrainSourceDemId === demSource.id) return;
+  const reliefOn = map.getLayer(HILLSHADE_LAYER_ID)
+    && map.getLayoutProperty(HILLSHADE_LAYER_ID, 'visibility') === 'visible';
+  if (map.getTerrain && map.getTerrain()) map.setTerrain(null);
+  if (map.getLayer(HILLSHADE_LAYER_ID)) map.removeLayer(HILLSHADE_LAYER_ID);
+  map.removeSource(TERRAIN_DEM_SOURCE_ID);
+  terrainSourceDemId = null;
+  ensureTerrainArtifacts(map);
+  if (reliefOn) {
+    map.setLayoutProperty(HILLSHADE_LAYER_ID, 'visibility', 'visible');
+    map.setTerrain({ source: TERRAIN_DEM_SOURCE_ID, exaggeration: 1 });
+  }
+}
+
 export function setMapRelief(map, enabled) {
   if (!map) return;
-  // Lazy: only fetch the Mapterhorn tilejson + start streaming DEM tiles
+  // Lazy: only fetch the DEM tilejson + start streaming DEM tiles
   // the first time the user actually flips this toggle.
   if (enabled) ensureTerrainArtifacts(map);
   if (map.getLayer(HILLSHADE_LAYER_ID)) {

@@ -2,6 +2,11 @@ export function decodeTerrariumElevation(red, green, blue) {
   return red * 256 + green + blue / 256 - 32768;
 }
 
+// Mapbox Terrain-RGB, also used by MapTiler: 0.1 m steps from -10 000 m.
+export function decodeTerrainRgbElevation(red, green, blue) {
+  return -10000 + (red * 65536 + green * 256 + blue) * 0.1;
+}
+
 // Globale Web-Mercator-Pixelkoordinate (Ursprung oben links; ein Pixel
 // reicht von i bis i+1, sein Mittelpunkt liegt bei i + 0,5).
 export function lonLatToGlobalPixel(lng, lat, zoom, tileSize) {

@@ -1670,6 +1670,26 @@ button {
   color: var(--text-secondary);
 }
 
+/* Höhenmodell: gleiche Optik, ohne Trennlinie (sitzt über den Schaltern) */
+.dem-row {
+  padding-bottom: 0;
+  border-bottom: none;
+}
+.dem-row-hint {
+  font-weight: 400;
+  font-size: 0.74rem;
+  color: var(--text-secondary);
+}
+
+/* Woher das Live-Profil seine Höhen hat */
+.live-source {
+  margin: 0;
+  font-size: 0.7rem;
+  color: var(--text-secondary);
+}
+.live-source:empty { display: none; }
+.live-source a { color: inherit; }
+
 /* Hinweis passend zum Gerät: Maus oder Finger */
 .hint-touch { display: none; }
 @media (hover: none) and (pointer: coarse) {
@@ -1760,4 +1780,7 @@ button {
     padding: 10px 12px;
     gap: 8px;
   }
+  /* Flachere Vorschaubilder, damit Höhenmodell und Schalter ohne Scrollen passen */
+  .basemap-preview { aspect-ratio: 5 / 2; margin-bottom: 4px; }
+  .dem-row-hint { display: none; }
 }

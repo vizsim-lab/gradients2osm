@@ -21,6 +21,8 @@
 
 Es schreibt `data/datasets.json` (alle Datensätze mit Label, Stand, Lauf, PR, Ausdehnung) und `data/regions.json` (Hauptdatensatz). Die Job-Summary verlinkt jeden Datensatz.
 
+Dazu kommt `data/config.json` mit Einstellungen der Karte. Ist die Variable `MAPTILER_KEY` gesetzt, steht MapTiler unter „Höhenmodell“ zur Wahl ([viz.md](viz.md#was-die-karte-zeigt)).
+
 ## Benchmark am Pull Request
 
 - **Ein neues Label rechnet nur seine Stadt,** ein Push auf den PR alle Städte, deren Label gesetzt ist.
@@ -47,6 +49,7 @@ Settings → Secrets and variables → Actions:
 | `DEM_BASE` | Variable | Mapterhorn-Spiegel, sobald er steht, z. B. `https://tiles.vizsim.de/file/gradients2osm/mapterhorn/` |
 | `OSM_MAX_TAGE` | Variable | so alt darf der OSM-Vorrat werden (Default 7) |
 | `SONNY_DTM_URL` | Variable | optional, für den Vergleich mit dem Sonny-DTM im Berlin-Benchmark |
+| `MAPTILER_KEY` | Variable | optional, MapTiler als Höhenmodell in der Karte. Bewusst kein Secret: Der Schlüssel steht für jeden Besucher sichtbar im Browser. Bei MapTiler auf die Adresse der Seite beschränken (Allowed HTTP origins). |
 
 GitHub Pages: Settings → Pages → Source „GitHub Actions“.
 

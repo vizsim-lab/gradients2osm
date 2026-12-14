@@ -61,6 +61,23 @@ jobs:
             > datasets.json
           ls -la viz/data
 
+      # Settings for the map. A MapTiler key (repository variable, not a
+      # secret: every visitor's browser sees it anyway) adds MapTiler to the
+      # elevation models; restrict the key to this site's origin at MapTiler.
+      - name: Einstellungen der Karte
+        env:
+          MAPTILER_KEY: ${{ vars.MAPTILER_KEY }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          config = {}
+          if os.environ.get("MAPTILER_KEY", "").strip():
+              config["maptilerKey"] = os.environ["MAPTILER_KEY"].strip()
+          with open("viz/data/config.json", "w", encoding="utf-8") as f:
+              json.dump(config, f)
+          print("MapTiler:", "mit Schlüssel" if config else "ohne Schlüssel")
+          PY
+
       - uses: actions/upload-pages-artifact@v5
         with:
           path: viz
